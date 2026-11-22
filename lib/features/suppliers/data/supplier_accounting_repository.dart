@@ -6,6 +6,7 @@ import 'package:sqflite/sqflite.dart';
 import '../../../core/accounting/accounting_engine.dart';
 import '../../../core/attachments/attachment_service.dart';
 import '../../../core/database/app_database.dart';
+import '../../../core/settings/currency_settings.dart';
 import '../domain/supplier_accounting_models.dart';
 
 class SupplierAccountingRepository {
@@ -91,6 +92,10 @@ class SupplierAccountingRepository {
           JOIN supplier_payments p ON p.id = a.payment_id
           LEFT JOIN supplier_payment_reversals pr ON pr.payment_id = p.id
           WHERE a.invoice_id = i.id AND pr.id IS NULL
+        ), 0) + COALESCE((
+          SELECT SUM(c.amount_minor)
+          FROM supplier_opening_credit_allocations c
+          WHERE c.invoice_id = i.id
         ), 0) AS allocated_minor,
         COALESCE((
           SELECT SUM(r.total_minor)
@@ -247,7 +252,11 @@ class SupplierAccountingRepository {
       ''', [invoiceId])) ?? 0;
       final returns = Sqflite.firstIntValue(await txn.rawQuery(
         'SELECT COUNT(*) FROM purchase_returns WHERE invoice_id = ?', [invoiceId])) ?? 0;
-      if (allocations != 0 || returns != 0) {
+      final openingCredit = Sqflite.firstIntValue(await txn.rawQuery('''
+        SELECT COUNT(*) FROM supplier_opening_credit_allocations
+        WHERE invoice_id = ?
+      ''', [invoiceId])) ?? 0;
+      if (allocations != 0 || returns != 0 || openingCredit != 0) {
         throw StateError('Cannot directly cancel a settled or returned invoice; '
           'reverse its linked payments/returns first using an approved correction');
       }
@@ -360,7 +369,16 @@ class SupplierAccountingRepository {
           JOIN supplier_payments p ON p.id = a.payment_id
           LEFT JOIN supplier_payment_reversals pr ON pr.payment_id = p.id
           WHERE a.invoice_id = i.id AND pr.id IS NULL
+        ), 0) + COALESCE((
+          SELECT SUM(c.amount_minor)
+          FROM supplier_opening_credit_allocations c
+          WHERE c.invoice_id = i.id
         ), 0) AS allocated_minor,
+        COALESCE((
+          SELECT SUM(c.amount_minor)
+          FROM supplier_opening_credit_allocations c
+          WHERE c.invoice_id = i.id
+        ), 0) AS opening_credit_minor,
         COALESCE((
           SELECT SUM(r.total_minor) FROM purchase_returns r WHERE r.invoice_id = i.id
         ), 0) AS returned_minor
@@ -379,6 +397,7 @@ class SupplierAccountingRepository {
         currency: row['currency'] as String,
         totalMinor: total,
         allocatedMinor: allocated,
+        openingCreditMinor: row['opening_credit_minor'] as int,
         returnedMinor: returned,
         outstandingMinor: math.max(0, total - allocated - returned),
         dueDate: row['due_date'] as String?,
@@ -394,6 +413,9 @@ class SupplierAccountingRepository {
           SELECT SUM(a.amount_minor) FROM payment_allocations a
           WHERE a.payment_id = p.id
         ),0) AS allocated_minor,
+        COALESCE((SELECT SUM(o.amount_minor)
+          FROM supplier_opening_payment_allocations o
+          WHERE o.payment_id = p.id),0) AS opening_allocated_minor,
         CASE WHEN r.id IS NULL THEN 0 ELSE 1 END AS is_reversed
       FROM supplier_payments p
       LEFT JOIN supplier_payment_reversals r ON r.payment_id = p.id
@@ -409,6 +431,7 @@ class SupplierAccountingRepository {
               currency: row['currency'] as String,
               method: row['method'] as String,
               allocatedMinor: row['allocated_minor'] as int,
+              openingAllocatedMinor: row['opening_allocated_minor'] as int,
               isReversed: (row['is_reversed'] as int) == 1,
               notes: row['notes'] as String?,
             ))
@@ -419,13 +442,17 @@ class SupplierAccountingRepository {
     final db = await _database.database;
     final rows = await db.rawQuery('''
       SELECT p.id, p.receipt_number, p.payment_date, p.currency, p.amount_minor,
-        COALESCE(SUM(a.amount_minor),0) AS allocated_minor
+        COALESCE((SELECT SUM(a.amount_minor) FROM payment_allocations a
+          WHERE a.payment_id = p.id),0) +
+        COALESCE((SELECT SUM(o.amount_minor) FROM supplier_opening_payment_allocations o
+          WHERE o.payment_id = p.id),0) AS allocated_minor
       FROM supplier_payments p
-      LEFT JOIN payment_allocations a ON a.payment_id = p.id
       LEFT JOIN supplier_payment_reversals r ON r.payment_id = p.id
       WHERE p.supplier_id = ? AND r.id IS NULL
-      GROUP BY p.id
-      HAVING p.amount_minor - COALESCE(SUM(a.amount_minor),0) > 0
+        AND p.amount_minor > COALESCE((SELECT SUM(a.amount_minor)
+          FROM payment_allocations a WHERE a.payment_id = p.id),0)
+          + COALESCE((SELECT SUM(o.amount_minor)
+          FROM supplier_opening_payment_allocations o WHERE o.payment_id = p.id),0)
       ORDER BY p.payment_date, p.id
     ''', [supplierId]);
     return rows.map((row) {
@@ -490,6 +517,8 @@ class SupplierAccountingRepository {
           WHEN m.source_type = 'daily_purchase' THEN (
             SELECT operation_number FROM daily_purchase_operations WHERE id = m.source_id
           )
+          WHEN m.source_type = 'opening_balance' THEN 'OPEN-' || m.source_id
+          WHEN m.source_type = 'opening_balance_correction' THEN 'OPEN-ADJ-' || m.source_id
           ELSE NULL
         END AS document_number
       FROM supplier_account_movements m
@@ -511,6 +540,7 @@ class SupplierAccountingRepository {
     var payments = 0;
     var returns = 0;
     var adjustments = 0;
+    var openingCorrections = 0;
     final movements = <SupplierStatementMovement>[];
     for (final row in movementRows) {
       final type = row['movement_type'] as String;
@@ -523,7 +553,11 @@ class SupplierAccountingRepository {
       } else if (type == 'purchase_return') {
         returns += -signed;
       } else if (type == 'adjustment') {
-        adjustments += signed;
+        if (row['source_type'] == 'opening_balance_correction') {
+          openingCorrections += signed;
+        } else {
+          adjustments += signed;
+        }
       } else if (type == 'reversal') {
         if (row['source_type'] == 'supplier_payment_reversal') {
           payments -= signed;
@@ -536,7 +570,8 @@ class SupplierAccountingRepository {
         id: row['id'] as int,
         entryDate: row['entry_date'] as String,
         documentNumber: doc ?? '${type.toUpperCase()}-${row['id']}',
-        movementType: type,
+        movementType: row['source_type'] == 'opening_balance_correction'
+            ? 'opening_balance_correction' : type,
         details: (row['note'] as String?) ?? _movementLabel(type),
         signedAmountMinor: signed,
         runningBalanceMinor: running,
@@ -558,6 +593,7 @@ class SupplierAccountingRepository {
       totalPaymentsMinor: payments,
       totalReturnsMinor: returns,
       totalAdjustmentsMinor: adjustments,
+      totalOpeningCorrectionsMinor: openingCorrections,
     );
   }
 
@@ -581,6 +617,7 @@ class SupplierAccountingRepository {
       'total_payments_minor': statement.totalPaymentsMinor,
       'total_returns_minor': statement.totalReturnsMinor,
       'total_adjustments_minor': statement.totalAdjustmentsMinor,
+      'total_opening_corrections_minor': statement.totalOpeningCorrectionsMinor,
       'business_profile': businessProfile,
       'movements': statement.movements
           .map((movement) => {
@@ -607,6 +644,240 @@ class SupplierAccountingRepository {
 
   /// The canonical balance includes advances and prior reversals; never use
   /// only unpaid invoice totals as the supplier's due amount.
+  /// Original and corrected opening amount. Corrections never overwrite the
+  /// original opening document, and are independently posted to the ledger.
+  /// Currencies are read from configured shop/supplier defaults and currencies
+  /// already present in the ledger. Never silently force a fixed three-code UI
+  /// list when imported historical records use another currency.
+  Future<List<String>> getAvailableCurrencies(int supplierId) async {
+    final db = await _database.database;
+    final enabledCodes = await CurrencySettings.enabled(db);
+    final rows = await db.rawQuery('''
+      SELECT DISTINCT currency FROM (
+        SELECT default_currency AS currency FROM business_profiles
+        UNION ALL
+        SELECT default_currency FROM suppliers WHERE id = ?
+        UNION ALL
+        SELECT currency FROM supplier_opening_balances WHERE supplier_id = ?
+        UNION ALL
+        SELECT currency FROM supplier_account_movements WHERE supplier_id = ?
+        UNION ALL
+        SELECT currency FROM credit_purchase_invoices WHERE supplier_id = ?
+        UNION ALL
+        SELECT currency FROM supplier_payments WHERE supplier_id = ?
+      ) WHERE currency IS NOT NULL AND trim(currency) <> ''
+      ORDER BY currency
+    ''', [supplierId, supplierId, supplierId, supplierId, supplierId]);
+    return <String>{...enabledCodes,
+      ...rows.map((row) => row['currency'] as String)}.toList()..sort();
+  }
+
+  Future<Map<String, Object?>?> getOpeningBalance(
+      int supplierId, String currency) async {
+    final db = await _database.database;
+    final entries = await db.rawQuery('''
+      SELECT opening.id, opening.currency, opening.amount_minor,
+             opening.balance_side, opening.as_of_date, opening.created_at,
+             COALESCE((SELECT SUM(c.signed_delta_minor)
+               FROM supplier_opening_corrections c
+               WHERE c.opening_balance_id = opening.id), 0) AS delta_minor,
+             COALESCE((SELECT SUM(a.amount_minor)
+               FROM supplier_opening_payment_allocations a
+               LEFT JOIN supplier_payment_reversals r ON r.payment_id = a.payment_id
+               WHERE a.opening_balance_id = opening.id AND r.id IS NULL), 0)
+               AS opening_paid_minor,
+             COALESCE((SELECT SUM(a.amount_minor)
+               FROM supplier_opening_credit_allocations a
+               WHERE a.opening_balance_id = opening.id), 0)
+               AS credit_allocated_minor
+      FROM supplier_opening_balances opening
+      WHERE opening.supplier_id = ? AND opening.currency = ?
+      LIMIT 1
+    ''', [supplierId, currency]);
+    if (entries.isEmpty) return null;
+    final row = entries.first;
+    final original = (row['amount_minor'] as int) *
+        (row['balance_side'] == 'advance' ? -1 : 1);
+    return <String, Object?>{
+      ...row,
+      'original_signed_minor': original,
+      'current_signed_minor': original + (row['delta_minor'] as int),
+      'remaining_due_minor': math.max(0,
+          original + (row['delta_minor'] as int) -
+          (row['opening_paid_minor'] as int)),
+      'remaining_credit_minor': math.max(0,
+          -original - (row['delta_minor'] as int) -
+          (row['credit_allocated_minor'] as int)),
+    };
+  }
+
+  /// Opening balances are signed: positive is owed to the supplier; negative
+  /// is an existing credit at the supplier. The legacy supplier_ledger is a
+  /// compatibility mirror; ONLY supplier_account_movements drives balances.
+  Future<int> createOpeningBalance({
+    required int supplierId,
+    required String currency,
+    required int signedAmountMinor,
+    required String entryDate,
+    String? notes,
+  }) async {
+    if (signedAmountMinor == 0) {
+      throw ArgumentError('Opening amount must not be zero');
+    }
+    if (DateTime.tryParse(entryDate) == null || entryDate.length != 10) {
+      throw ArgumentError('Invalid opening date');
+    }
+    final db = await _database.database;
+    final now = DateTime.now().toIso8601String();
+    return db.transaction((txn) async {
+      final supplier = await txn.query('suppliers', columns: ['id'],
+          where: 'id = ? AND is_archived = 0', whereArgs: [supplierId]);
+      if (supplier.isEmpty) throw StateError('Supplier not found or archived');
+      final existing = await txn.query('supplier_opening_balances',
+          columns: ['id'], where: 'supplier_id = ? AND currency = ?',
+          whereArgs: [supplierId, currency]);
+      if (existing.isNotEmpty) {
+        throw StateError('An opening balance already exists in this currency');
+      }
+      final priorCount = Sqflite.firstIntValue(await txn.rawQuery('''
+        SELECT COUNT(*) FROM supplier_account_movements
+        WHERE supplier_id = ? AND currency = ?
+      ''', [supplierId, currency])) ?? 0;
+      if (priorCount != 0) {
+        // Blind retroactive openings would double-count historical balances.
+        throw StateError('Existing financial movements in this currency: '
+            'reconcile the historical account before opening it');
+      }
+      final openingId = await txn.insert('supplier_opening_balances', {
+        'supplier_id': supplierId,
+        'currency': currency,
+        'amount_minor': signedAmountMinor.abs(),
+        'balance_side': signedAmountMinor > 0 ? 'due' : 'advance',
+        'as_of_date': entryDate,
+        'created_at': now,
+      });
+      await txn.insert('supplier_account_movements', {
+        'supplier_id': supplierId,
+        'currency': currency,
+        'movement_type': 'opening_balance',
+        'source_type': 'opening_balance',
+        // Historical data used the supplier id as its opening reference.
+        'source_id': supplierId,
+        'entry_date': entryDate,
+        'signed_amount_minor': signedAmountMinor,
+        'note': _clean(notes) ?? 'Supplier opening balance',
+        'created_at': now,
+      });
+      await txn.insert('supplier_ledger', {
+        'supplier_id': supplierId,
+        'currency': currency,
+        'entry_type': 'opening_balance',
+        'reference_id': openingId,
+        'entry_date': entryDate,
+        'signed_amount_minor': signedAmountMinor,
+        'note': _clean(notes) ?? 'Supplier opening balance',
+        'created_at': now,
+      });
+      await _audit(txn, 'create', 'supplier_opening_balance', openingId, {
+        'supplier_id': supplierId, 'currency': currency,
+        'signed_amount_minor': signedAmountMinor, 'entry_date': entryDate,
+        'notes': _clean(notes),
+      }, now);
+      return openingId;
+    });
+  }
+
+  /// Correct an opening with a new immutable movement, not an UPDATE of an
+  /// old entry. Later payments remain untouched and account arithmetic stays
+  /// based on the sum of all canonical movements.
+  Future<int> correctOpeningBalance({
+    required int supplierId,
+    required String currency,
+    required int newSignedAmountMinor,
+    required String correctionDate,
+    required String reason,
+  }) async {
+    final cleanReason = reason.trim();
+    if (cleanReason.isEmpty) throw ArgumentError('Correction reason required');
+    if (DateTime.tryParse(correctionDate) == null || correctionDate.length != 10) {
+      throw ArgumentError('Invalid correction date');
+    }
+    final db = await _database.database;
+    final now = DateTime.now().toIso8601String();
+    return db.transaction((txn) async {
+      final entries = await txn.rawQuery('''
+        SELECT o.id, o.amount_minor, o.balance_side,
+          COALESCE((SELECT SUM(c.signed_delta_minor)
+            FROM supplier_opening_corrections c
+            WHERE c.opening_balance_id = o.id), 0) AS delta_minor
+        FROM supplier_opening_balances o
+        WHERE o.supplier_id = ? AND o.currency = ?
+      ''', [supplierId, currency]);
+      if (entries.length != 1) throw StateError('Opening balance not found');
+      final opening = entries.single;
+      final original = (opening['amount_minor'] as int) *
+          (opening['balance_side'] == 'advance' ? -1 : 1);
+      final current = original + (opening['delta_minor'] as int);
+      final delta = newSignedAmountMinor - current;
+      if (delta == 0) throw StateError('Opening balance did not change');
+      final allocated = Sqflite.firstIntValue(await txn.rawQuery('''
+        SELECT COALESCE(SUM(a.amount_minor),0)
+        FROM supplier_opening_payment_allocations a
+        LEFT JOIN supplier_payment_reversals r ON r.payment_id = a.payment_id
+        WHERE a.opening_balance_id = ? AND r.id IS NULL
+      ''', [opening['id']])) ?? 0;
+      if (allocated > 0 && newSignedAmountMinor < allocated) {
+        throw StateError('Opening correction is below payments already '
+            'settled against it; reverse the affected payments first');
+      }
+      final creditAllocated = Sqflite.firstIntValue(await txn.rawQuery('''
+        SELECT COALESCE(SUM(amount_minor),0)
+        FROM supplier_opening_credit_allocations
+        WHERE opening_balance_id = ?
+      ''', [opening['id']])) ?? 0;
+      if (creditAllocated > 0 && newSignedAmountMinor > -creditAllocated) {
+        throw StateError('Opening correction would invalidate credit already '
+            'allocated to invoices; use an audited accounting correction');
+      }
+      final correctionId = await txn.insert('supplier_opening_corrections', {
+        'opening_balance_id': opening['id'],
+        'signed_delta_minor': delta,
+        'resulting_signed_minor': newSignedAmountMinor,
+        'correction_date': correctionDate,
+        'reason': cleanReason,
+        'created_at': now,
+      });
+      await txn.insert('supplier_account_movements', {
+        'supplier_id': supplierId,
+        'currency': currency,
+        'movement_type': 'adjustment',
+        'source_type': 'opening_balance_correction',
+        'source_id': correctionId,
+        'entry_date': correctionDate,
+        'signed_amount_minor': delta,
+        'note': 'Opening balance correction: $cleanReason',
+        'created_at': now,
+      });
+      await txn.insert('supplier_ledger', {
+        'supplier_id': supplierId,
+        'currency': currency,
+        'entry_type': 'adjustment',
+        'reference_id': correctionId,
+        'entry_date': correctionDate,
+        'signed_amount_minor': delta,
+        'note': 'Opening balance correction: $cleanReason',
+        'created_at': now,
+      });
+      await _audit(txn, 'correct', 'supplier_opening_balance', opening['id'] as int, {
+        'currency': currency, 'correction_id': correctionId,
+        'previous_signed_minor': current,
+        'new_signed_minor': newSignedAmountMinor,
+        'signed_delta_minor': delta, 'reason': cleanReason,
+      }, now);
+      return correctionId;
+    });
+  }
+
   Future<int> getCurrentDueMinor(int supplierId, String currency) async {
     final db = await _database.database;
     final balance = Sqflite.firstIntValue(await db.rawQuery('''
@@ -614,6 +885,57 @@ class SupplierAccountingRepository {
       FROM supplier_account_movements WHERE supplier_id = ? AND currency = ?
     ''', [supplierId, currency])) ?? 0;
     return math.max(0, balance);
+  }
+
+  /// Applies a negative opening balance to a posted invoice without posting
+  /// another movement. The original credit already reduces the supplier's
+  /// canonical balance. Explicit allocation affects invoice status only.
+  Future<int> allocateOpeningCredit({
+    required int supplierId,
+    required String currency,
+    required int invoiceId,
+    required int amountMinor,
+  }) async {
+    if (amountMinor <= 0) throw ArgumentError('Allocation must be positive');
+    final db = await _database.database;
+    final now = DateTime.now().toIso8601String();
+    return db.transaction((txn) async {
+      final opening = await txn.rawQuery('''
+        SELECT o.id,
+          -o.amount_minor * (CASE WHEN o.balance_side = 'advance'
+                         THEN -1 ELSE 1 END)
+          - COALESCE((SELECT SUM(c.signed_delta_minor)
+              FROM supplier_opening_corrections c
+              WHERE c.opening_balance_id = o.id),0)
+          - COALESCE((SELECT SUM(a.amount_minor)
+              FROM supplier_opening_credit_allocations a
+              WHERE a.opening_balance_id = o.id),0) AS available_minor
+        FROM supplier_opening_balances o
+        WHERE o.supplier_id = ? AND o.currency = ?
+      ''', [supplierId, currency]);
+      if (opening.length != 1 ||
+          (opening.single['available_minor'] as int) < amountMinor) {
+        throw StateError('Insufficient unallocated opening credit');
+      }
+      final invoices = await _getOpenInvoiceBalances(txn,
+          supplierId: supplierId, currency: currency);
+      if (!invoices.any((i) => i.invoiceId == invoiceId &&
+          i.outstandingMinor >= amountMinor)) {
+        throw StateError('Invoice is not eligible for this allocation');
+      }
+      final allocationId = await txn.insert('supplier_opening_credit_allocations', {
+        'opening_balance_id': opening.single['id'],
+        'invoice_id': invoiceId,
+        'amount_minor': amountMinor,
+        'created_at': now,
+      });
+      await _audit(txn, 'allocate', 'supplier_opening_credit', allocationId, {
+        'supplier_id': supplierId, 'currency': currency,
+        'opening_balance_id': opening.single['id'],
+        'invoice_id': invoiceId, 'amount_minor': amountMinor,
+      }, now);
+      return allocationId;
+    });
   }
 
   Future<int> recordPayment({
@@ -628,6 +950,7 @@ class SupplierAccountingRepository {
     String? idempotencyKey,
     AttachmentDraft? attachment,
     bool allowAdvance = false,
+    bool allocateToOpening = false,
     int? expectedDueMinor,
   }) async {
     if (amountMinor <= 0)
@@ -696,6 +1019,13 @@ class SupplierAccountingRepository {
                   .any((entry) => existingMap[entry.key] != entry.value)) {
             throw StateError(
                 'Idempotency key was already used with different invoice allocations');
+          }
+          final previousOpening = Sqflite.firstIntValue(await txn.rawQuery('''
+            SELECT COALESCE(SUM(amount_minor),0)
+            FROM supplier_opening_payment_allocations WHERE payment_id = ?
+          ''', [existing['id']])) ?? 0;
+          if ((previousOpening > 0) != allocateToOpening) {
+            throw StateError('Idempotency key has different opening allocation');
           }
           return duplicate.first['id'] as int;
         }
@@ -778,6 +1108,40 @@ class SupplierAccountingRepository {
         });
       }
 
+      var appliedOpeningMinor = 0;
+      if (allocateToOpening) {
+        final rows = await txn.rawQuery('''
+          SELECT o.id,
+            o.amount_minor * (CASE WHEN o.balance_side = 'advance'
+              THEN -1 ELSE 1 END)
+              + COALESCE((SELECT SUM(c.signed_delta_minor)
+                FROM supplier_opening_corrections c
+                WHERE c.opening_balance_id = o.id), 0)
+              - COALESCE((SELECT SUM(a.amount_minor)
+                FROM supplier_opening_payment_allocations a
+                LEFT JOIN supplier_payment_reversals r ON r.payment_id = a.payment_id
+                WHERE a.opening_balance_id = o.id AND r.id IS NULL), 0)
+              AS remaining_minor
+          FROM supplier_opening_balances o
+          WHERE o.supplier_id = ? AND o.currency = ?
+        ''', [supplierId, currency]);
+        if (rows.length != 1 || (rows.first['remaining_minor'] as int) <= 0) {
+          throw StateError('No unsettled opening balance for this currency');
+        }
+        final remainingPayment = amountMinor - plan.allocatedMinor;
+        if (remainingPayment <= 0) {
+          throw StateError('Payment fully allocated to invoices');
+        }
+        appliedOpeningMinor = math.min(
+            remainingPayment, rows.first['remaining_minor'] as int);
+        await txn.insert('supplier_opening_payment_allocations', {
+          'opening_balance_id': rows.first['id'],
+          'payment_id': paymentId,
+          'amount_minor': appliedOpeningMinor,
+          'created_at': now,
+        });
+      }
+
       await _insertSupplierMovement(
         txn,
         supplierId: supplierId,
@@ -810,7 +1174,8 @@ class SupplierAccountingRepository {
             'amount_minor': amountMinor,
             'currency': currency,
             'allocated_minor': plan.allocatedMinor,
-            'advance_minor': plan.unallocatedAdvanceMinor,
+            'opening_allocated_minor': appliedOpeningMinor,
+            'advance_minor': plan.unallocatedAdvanceMinor - appliedOpeningMinor,
           },
           now);
       return paymentId;
@@ -852,7 +1217,11 @@ class SupplierAccountingRepository {
           )) ??
           0;
       final paymentAmount = payment['amount_minor'] as int;
-      final available = paymentAmount - allocated;
+      final openingAllocated = Sqflite.firstIntValue(await txn.rawQuery('''
+        SELECT COALESCE(SUM(amount_minor),0)
+        FROM supplier_opening_payment_allocations WHERE payment_id = ?
+      ''', [paymentId])) ?? 0;
+      final available = paymentAmount - allocated - openingAllocated;
       final openInvoices = await _getOpenInvoiceBalances(
         txn,
         supplierId: supplierId,
@@ -1048,6 +1417,10 @@ class SupplierAccountingRepository {
           JOIN supplier_payments p ON p.id = a.payment_id
           LEFT JOIN supplier_payment_reversals pr ON pr.payment_id = p.id
           WHERE a.invoice_id = i.id AND pr.id IS NULL
+        ), 0) + COALESCE((
+          SELECT SUM(c.amount_minor)
+          FROM supplier_opening_credit_allocations c
+          WHERE c.invoice_id = i.id
         ), 0) AS allocated_minor,
         COALESCE((
           SELECT SUM(r.total_minor) FROM purchase_returns r WHERE r.invoice_id = i.id
@@ -1122,6 +1495,8 @@ class SupplierAccountingRepository {
     switch (type) {
       case 'opening_balance':
         return 'Opening balance';
+      case 'opening_balance_correction':
+        return 'Opening balance correction';
       case 'credit_invoice':
         return 'Credit purchase invoice';
       case 'payment':

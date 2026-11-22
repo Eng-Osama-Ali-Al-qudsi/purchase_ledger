@@ -84,6 +84,7 @@ class SupplierInvoiceBalance {
     required this.currency,
     required this.totalMinor,
     required this.allocatedMinor,
+    this.openingCreditMinor = 0,
     required this.returnedMinor,
     required this.outstandingMinor,
     required this.dueDate,
@@ -95,6 +96,10 @@ class SupplierInvoiceBalance {
   final String currency;
   final int totalMinor;
   final int allocatedMinor;
+  /// Portion settled from the shop's historical opening credit. Included in
+  /// allocatedMinor, but never counted as a supplier payment.
+  final int openingCreditMinor;
+  int get paymentAllocatedMinor => allocatedMinor - openingCreditMinor;
   final int returnedMinor;
   final int outstandingMinor;
   final String? dueDate;
@@ -162,6 +167,7 @@ class SupplierStatement {
     required this.totalPaymentsMinor,
     required this.totalReturnsMinor,
     required this.totalAdjustmentsMinor,
+    this.totalOpeningCorrectionsMinor = 0,
   });
 
   final int supplierId;
@@ -178,6 +184,7 @@ class SupplierStatement {
   final int totalPaymentsMinor;
   final int totalReturnsMinor;
   final int totalAdjustmentsMinor;
+  final int totalOpeningCorrectionsMinor;
 }
 
 class SupplierPaymentRecord {
@@ -189,6 +196,7 @@ class SupplierPaymentRecord {
     required this.currency,
     required this.method,
     required this.allocatedMinor,
+    this.openingAllocatedMinor = 0,
     required this.isReversed,
     required this.notes,
   });
@@ -201,9 +209,11 @@ class SupplierPaymentRecord {
   final String method;
   final int allocatedMinor;
   final bool isReversed;
+  final int openingAllocatedMinor;
   final String? notes;
 
-  int get unallocatedMinor => isReversed ? 0 : amountMinor - allocatedMinor;
+  int get unallocatedMinor => isReversed
+      ? 0 : amountMinor - allocatedMinor - openingAllocatedMinor;
 }
 
 class SupplierInvoiceItemDetail {

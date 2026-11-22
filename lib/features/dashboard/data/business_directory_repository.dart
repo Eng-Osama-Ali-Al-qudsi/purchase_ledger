@@ -87,6 +87,93 @@ class BusinessDirectoryRepository {
     ''');
   }
 
+  Future<List<Map<String, Object?>>> searchActiveProducts({
+    String query = '',
+    int limit = 40,
+  }) async {
+    final db = await _database.database;
+    final cleaned = query.trim().replaceAll('~', '~~')
+        .replaceAll('%', '~%').replaceAll('_', '~_');
+    return db.rawQuery('''
+      SELECT p.id, p.name, p.sku, p.category_id, c.name AS category_name,
+             c.category_type,
+             (SELECT u.unit_name FROM product_units u
+              WHERE u.product_id = p.id
+              ORDER BY CASE WHEN u.conversion_factor_milli = 1000
+                             THEN 0 ELSE 1 END, u.id LIMIT 1) AS default_unit
+      FROM products p
+      LEFT JOIN purchase_categories c ON c.id = p.category_id
+      WHERE p.is_active = 1 AND p.name LIKE ? ESCAPE '~'
+      ORDER BY p.name COLLATE NOCASE, p.id
+      LIMIT ?
+    ''', ['%$cleaned%', limit.clamp(1, 100)]);
+  }
+
+  /// An explicit opt-in for manual items. Similar names with different
+  /// categories stay distinct; archived products are never silently restored.
+  Future<int> findOrCreateProductByName({
+    required String name,
+    required String unitName,
+    int? categoryId,
+  }) async {
+    final clean = name.trim();
+    final unit = unitName.trim();
+    if (clean.isEmpty || unit.isEmpty) {
+      throw ArgumentError('Product name and unit required');
+    }
+    final db = await _database.database;
+    return db.transaction((txn) async {
+      final existing = await txn.rawQuery('''
+        SELECT p.id FROM products p
+        WHERE p.is_active = 1 AND p.name = ? COLLATE NOCASE
+          AND ((p.category_id = ?) OR (p.category_id IS NULL AND ? IS NULL))
+          AND EXISTS (SELECT 1 FROM product_units u
+            WHERE u.product_id = p.id AND u.unit_name = ? COLLATE NOCASE
+              AND u.conversion_factor_milli = 1000)
+        ORDER BY p.id LIMIT 1
+      ''', [clean, categoryId, categoryId, unit]);
+      if (existing.isNotEmpty) return existing.first['id'] as int;
+      // A product created in Settings may not have any product_units yet.
+      // Reuse that unambiguous identity and supply its first unit instead of
+      // creating a second copy with the same name and category.
+      final noUnit = await txn.rawQuery('''
+        SELECT p.id FROM products p
+        WHERE p.is_active = 1 AND p.name = ? COLLATE NOCASE
+          AND ((p.category_id = ?) OR (p.category_id IS NULL AND ? IS NULL))
+          AND NOT EXISTS (SELECT 1 FROM product_units u WHERE u.product_id = p.id)
+        ORDER BY p.id LIMIT 2
+      ''', [clean, categoryId, categoryId]);
+      if (noUnit.length == 1) {
+        final productId = noUnit.single['id'] as int;
+        await txn.insert('product_units', {
+          'product_id': productId,
+          'unit_name': unit,
+          'conversion_factor_milli': 1000,
+        });
+        await _audit(txn, 'add_unit', 'product', productId, {
+          'unit_name': unit, 'source': 'purchase_entry',
+        });
+        return productId;
+      }
+      final id = await txn.insert('products', {
+        'name': clean,
+        'category_id': categoryId,
+        'is_active': 1,
+        'created_at': DateTime.now().toIso8601String(),
+      });
+      await txn.insert('product_units', {
+        'product_id': id,
+        'unit_name': unit,
+        'conversion_factor_milli': 1000,
+      });
+      await _audit(txn, 'create', 'product', id, {
+        'name': clean, 'category_id': categoryId, 'unit_name': unit,
+        'source': 'purchase_entry',
+      });
+      return id;
+    });
+  }
+
   Future<int> createProduct({
     required String name,
     String? sku,

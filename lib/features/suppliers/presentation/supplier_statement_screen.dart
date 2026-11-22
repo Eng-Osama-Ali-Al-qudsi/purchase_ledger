@@ -292,6 +292,12 @@ class _SupplierStatementScreenState
                   statement.totalAdjustmentsMinor,
                   statement.currency,
                 ),
+                if (statement.totalOpeningCorrectionsMinor != 0)
+                  _summaryMetric(
+                    tr(context, 'تصحيح الرصيد الافتتاحي', 'Opening correction'),
+                    statement.totalOpeningCorrectionsMinor,
+                    statement.currency,
+                  ),
               ],
             ),
             const Divider(height: 20),
@@ -535,6 +541,8 @@ class _SupplierStatementScreenState
     switch (type) {
       case 'opening_balance':
         return tr(context, 'رصيد افتتاحي', 'Opening balance');
+      case 'opening_balance_correction':
+        return tr(context, 'تصحيح الرصيد الافتتاحي', 'Opening balance correction');
       case 'credit_invoice':
         return tr(context, 'فاتورة مشتريات', 'Purchase invoice');
       case 'payment':

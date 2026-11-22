@@ -1,9 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:sqflite/sqflite.dart';
 
 import '../../../app/providers.dart';
+import '../../../core/database/app_database.dart';
 import '../../../core/localization/app_strings.dart';
 import '../../../core/settings/app_settings.dart';
+import '../../../core/settings/currency_settings.dart';
+import '../../../core/settings/currency_codes_dialog.dart';
 import '../../../core/settings/measurement_units_screen.dart';
 import 'about_developer_screen.dart';
 import 'business_directory_screen.dart';
@@ -68,6 +72,16 @@ class AppSettingsScreen extends ConsumerWidget {
                       builder: (_) => const MeasurementUnitsScreen(),
                     ),
                   ),
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.currency_exchange_outlined),
+                  title: Text(tr(context, 'العملات المتاحة', 'Available currencies')),
+                  subtitle: Text(tr(context,
+                      'إدارة العملات الممكن اختيارها عند تسجيل الحسابات',
+                      'Choose which currency codes can be used in accounts')),
+                  trailing: const Icon(Icons.chevron_left),
+                  onTap: () => _configureCurrencies(context),
                 ),
               ],
             ),
@@ -156,5 +170,36 @@ class AppSettingsScreen extends ConsumerWidget {
         }
       },
     );
+  }
+
+  Future<void> _configureCurrencies(BuildContext context) async {
+    // The dialog owns its TextEditingController until the modal route is
+    // disposed, including the reverse animation after Navigator.pop().
+    // Never dispose a controller immediately after awaiting showDialog.
+    try {
+      final database = await AppDatabase.instance.database;
+      final enabled = await CurrencySettings.enabled(database);
+      if (!context.mounted) return;
+      await showDialog<bool>(
+        context: context,
+        builder: (_) => CurrencyCodesDialog(
+          initialCodes: enabled,
+          onSave: (codes) async {
+            await database.insert('app_settings', {
+              'setting_key': 'supported_currencies',
+              'setting_value': codes.join(','),
+              'updated_at': DateTime.now().toIso8601String(),
+            }, conflictAlgorithm: ConflictAlgorithm.replace);
+          },
+        ),
+      );
+    } catch (error) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(tr(context,
+          'تعذر فتح إدارة العملات. حاول مرة أخرى.',
+          'Unable to open currency settings. Please try again.'))),
+      );
+    }
   }
 }

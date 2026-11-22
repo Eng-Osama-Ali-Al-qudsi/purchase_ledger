@@ -9,6 +9,7 @@ import '../../../core/localization/app_strings.dart';
 import '../../../core/utils/money.dart';
 import '../domain/daily_sheet_models.dart';
 import '../domain/purchase_line.dart';
+import 'product_catalog_picker.dart';
 
 class DailyOperationDialog extends ConsumerStatefulWidget {
   const DailyOperationDialog({
@@ -356,6 +357,26 @@ class _DailyOperationDialogState extends ConsumerState<DailyOperationDialog> {
     }
   }
 
+  Future<void> _selectCatalogProduct(
+      _DailyLineDraft line, Map<String, Object?> product) async {
+    final suggestedUnit = product['default_unit'] as String?;
+    final allowed = await ref.read(measurementUnitRepositoryProvider)
+        .getUnits('daily');
+    if (!mounted || !_lines.contains(line)) return;
+    final categoryType = product['category_type'] as String?;
+    setState(() {
+      line.productId = product['id'] as int;
+      line.name.text = product['name'] as String;
+      line.saveToCatalog = false;
+      line.categoryId = categoryType == 'daily' || categoryType == 'both'
+          ? product['category_id'] as int? : null;
+      if (suggestedUnit != null &&
+          allowed.any((u) => u['name'] == suggestedUnit)) {
+        line.unit.text = suggestedUnit;
+      }
+    });
+  }
+
   Widget _lineCard(
     int index,
     _DailyLineDraft line,
@@ -388,20 +409,29 @@ class _DailyOperationDialogState extends ConsumerState<DailyOperationDialog> {
                   ),
               ],
             ),
-            TextFormField(
+            ProductCatalogPicker(
               controller: line.name,
-              decoration: InputDecoration(
-                  labelText: tr(context, 'اسم المادة *', 'Item name *')),
-              validator: (value) => value == null || value.trim().isEmpty
-                  ? tr(context, 'اسم المادة مطلوب', 'Item name is required')
-                  : null,
+              enabled: !_saving,
+              onManualChanged: () => setState(() => line.productId = null),
+              onSelected: (product) => _selectCatalogProduct(line, product),
             ),
+            if (line.productId == null)
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero, dense: true,
+                title: Text(tr(context, 'حفظ الصنف ضمن الأصناف المسجلة',
+                    'Save item in product catalog')),
+                value: line.saveToCatalog,
+                onChanged: _saving ? null : (v) =>
+                    setState(() => line.saveToCatalog = v ?? false),
+              ),
             const SizedBox(height: 7),
             categoriesAsync.when(
               loading: () => const LinearProgressIndicator(),
               error: (error, stack) => const SizedBox.shrink(),
               data: (categories) => DropdownButtonFormField<int?>(
-                initialValue: line.categoryId,
+                key: ValueKey('daily-category-${line.hashCode}-${line.categoryId}'),
+                initialValue: categories.any((c) => c['id'] == line.categoryId)
+                    ? line.categoryId : null,
                 decoration: InputDecoration(
                     labelText: tr(context, 'التصنيف', 'Category')),
                 items: [
@@ -543,6 +573,18 @@ class _DailyOperationDialogState extends ConsumerState<DailyOperationDialog> {
       _error = null;
     });
     try {
+      final directory = ref.read(businessDirectoryRepositoryProvider);
+      for (final draft in _lines) {
+        if (draft.productId == null && draft.saveToCatalog) {
+          draft.productId = await directory.findOrCreateProductByName(
+            name: draft.name.text,
+            unitName: draft.unit.text,
+            categoryId: draft.categoryId,
+          );
+        }
+      }
+      if (!mounted) return;
+      ref.invalidate(purchaseProductsProvider);
       final lines =
           _lines.map((line) => line.toPurchaseLine()).toList(growable: false);
       final repository = ref.read(dailyPurchasesRepositoryProvider);
@@ -639,6 +681,7 @@ class _DailyLineDraft {
     String discount = '0',
     String tax = '0',
     this.categoryId,
+    this.productId,
     String seller = '',
     String notes = '',
   }) {
@@ -661,6 +704,7 @@ class _DailyLineDraft {
       discount: _minorInput(item.discountMinor),
       tax: _minorInput(item.taxMinor),
       categoryId: item.categoryId,
+      productId: item.productId,
       seller: item.sellerName ?? '',
       notes: item.notes ?? '',
     );
@@ -675,6 +719,8 @@ class _DailyLineDraft {
   final seller = TextEditingController();
   final notes = TextEditingController();
   int? categoryId;
+  int? productId;
+  bool saveToCatalog = false;
 
   PurchaseLine toPurchaseLine() {
     final quantityMilli = _parseQuantityMilli(quantity.text);
@@ -686,6 +732,7 @@ class _DailyLineDraft {
       discountMinor: Money.parseMinor(discount.text),
       taxMinor: Money.parseMinor(tax.text),
       categoryId: categoryId,
+      productId: productId,
       sellerName: seller.text,
       notes: notes.text,
     );

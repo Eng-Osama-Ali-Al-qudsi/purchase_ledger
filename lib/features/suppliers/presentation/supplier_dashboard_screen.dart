@@ -12,6 +12,7 @@ import '../domain/supplier.dart';
 import '../domain/supplier_accounting_models.dart';
 import 'supplier_advance_allocation_dialog.dart';
 import 'supplier_adjustment_dialog.dart';
+import 'supplier_opening_balance_dialog.dart';
 import 'supplier_payment_dialog.dart';
 import 'supplier_statement_screen.dart';
 import 'supplier_financial_details_screen.dart';
@@ -360,6 +361,19 @@ class _SupplierDashboardContent extends ConsumerWidget {
         ),
         _actionButton(
           context,
+          icon: Icons.account_balance_outlined,
+          label: tr(context, 'الرصيد الافتتاحي', 'Opening balance'),
+          color: AppTheme.teal,
+          onTap: () async {
+            final result = await showDialog<bool>(
+              context: context,
+              builder: (_) => SupplierOpeningBalanceDialog(supplier: _supplier),
+            );
+            if (result == true) _refresh(ref);
+          },
+        ),
+        _actionButton(
+          context,
           icon: Icons.tune,
           label: tr(context, 'تسوية الحساب', 'Account adjustment'),
           color: AppTheme.amber,
@@ -436,8 +450,13 @@ class _SupplierDashboardContent extends ConsumerWidget {
                           context,
                           tr(context, 'المخصص من الدفعات',
                               'Allocated payments'),
-                          invoice.allocatedMinor,
+                          invoice.paymentAllocatedMinor,
                           invoice.currency),
+                      if (invoice.openingCreditMinor > 0)
+                        _moneyLine(context,
+                          tr(context, 'مخصص من الرصيد الافتتاحي',
+                              'Applied opening credit'),
+                          invoice.openingCreditMinor, invoice.currency),
                       _moneyLine(context, tr(context, 'المرتجعات', 'Returns'),
                           invoice.returnedMinor, invoice.currency),
                       _moneyLine(context, tr(context, 'المتبقي', 'Outstanding'),
@@ -570,6 +589,14 @@ class _SupplierDashboardContent extends ConsumerWidget {
                               'Allocated to invoices'),
                           payment.allocatedMinor,
                           payment.currency),
+                      if (payment.openingAllocatedMinor > 0)
+                        _moneyLine(
+                          context,
+                          tr(context, 'المخصص للرصيد الافتتاحي',
+                              'Allocated to opening balance'),
+                          payment.openingAllocatedMinor,
+                          payment.currency,
+                        ),
                       _moneyLine(
                           context,
                           tr(context, 'الرصيد غير المخصص',
@@ -1102,6 +1129,9 @@ class _SupplierInvoicesByStatusScreen extends ConsumerWidget {
                             for (final detail in <(String, int)>[
                               (tr(context, 'الإجمالي', 'Total'), invoice.totalMinor),
                               (tr(context, 'المخصص', 'Allocated'), invoice.allocatedMinor),
+                              if (invoice.openingCreditMinor > 0)
+                                (tr(context, 'من الرصيد الافتتاحي', 'Opening credit'),
+                                    invoice.openingCreditMinor),
                               (tr(context, 'المرتجع', 'Returned'), invoice.returnedMinor),
                               (tr(context, 'المتبقي', 'Remaining'), invoice.outstandingMinor),
                             ])

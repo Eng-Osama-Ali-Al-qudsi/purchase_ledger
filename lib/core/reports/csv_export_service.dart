@@ -219,6 +219,7 @@ class CsvExportService {
     rows.add(['إجمالي المدفوعات', _money(statement.totalPaymentsMinor)]);
     rows.add(['إجمالي المرتجعات', _money(statement.totalReturnsMinor)]);
     rows.add(['صافي التسويات', _money(statement.totalAdjustmentsMinor)]);
+    rows.add(['تصحيح الرصيد الافتتاحي', _money(statement.totalOpeningCorrectionsMinor)]);
     rows.add(['الرصيد الختامي', _money(statement.closingBalanceMinor)]);
     rows.add([
       'طبيعة الرصيد',

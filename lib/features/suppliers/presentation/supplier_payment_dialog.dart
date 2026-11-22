@@ -34,6 +34,9 @@ class _SupplierPaymentDialogState extends ConsumerState<SupplierPaymentDialog> {
   String _currency = 'YER';
   String _method = 'cash';
   bool _saving = false;
+  bool _applyToOpening = false;
+  late Future<Map<String, Object?>?> _openingFuture;
+  late Future<List<String>> _currenciesFuture;
   AttachmentDraft? _attachment;
   String? _error;
   late final String _idempotencyKey;
@@ -42,6 +45,10 @@ class _SupplierPaymentDialogState extends ConsumerState<SupplierPaymentDialog> {
   void initState() {
     super.initState();
     _currency = widget.supplier.defaultCurrency;
+    _currenciesFuture = ref.read(supplierAccountingRepositoryProvider)
+        .getAvailableCurrencies(widget.supplier.id);
+    _openingFuture = ref.read(supplierAccountingRepositoryProvider)
+        .getOpeningBalance(widget.supplier.id, _currency);
     _idempotencyKey =
         'supplier-payment-${widget.supplier.id}-${DateTime.now().microsecondsSinceEpoch}';
   }
@@ -81,24 +88,30 @@ class _SupplierPaymentDialogState extends ConsumerState<SupplierPaymentDialog> {
                 Row(
                   children: [
                     Expanded(
-                      child: DropdownButtonFormField<String>(
-                        initialValue: _currency,
-                        decoration: InputDecoration(
-                          labelText: tr(context, 'العملة', 'Currency'),
-                        ),
-                        items: const [
-                          DropdownMenuItem(value: 'YER', child: Text('YER')),
-                          DropdownMenuItem(value: 'SAR', child: Text('SAR')),
-                          DropdownMenuItem(value: 'USD', child: Text('USD')),
-                        ],
-                        onChanged: (value) => setState(() {
-                          _currency = value ?? _currency;
-                          _selectedInvoices.clear();
-                          for (final controller
-                              in _allocationControllers.values) {
-                            controller.clear();
-                          }
-                        }),
+                      child: FutureBuilder<List<String>>(
+                        future: _currenciesFuture,
+                        builder: (context, snapshot) =>
+                          DropdownButtonFormField<String>(
+                            key: ValueKey('supplier-payment-currency-$_currency'),
+                            initialValue: _currency,
+                            decoration: InputDecoration(
+                              labelText: tr(context, 'العملة', 'Currency'),
+                            ),
+                            items: [for (final code in
+                                (snapshot.data ?? [_currency]).toSet())
+                              DropdownMenuItem(value: code, child: Text(code))],
+                            onChanged: _saving || !snapshot.hasData ? null : (value) =>
+                                setState(() {
+                              _currency = value ?? _currency;
+                              _applyToOpening = false;
+                              _openingFuture = ref.read(supplierAccountingRepositoryProvider)
+                                  .getOpeningBalance(widget.supplier.id, _currency);
+                              _selectedInvoices.clear();
+                              for (final controller in _allocationControllers.values) {
+                                controller.clear();
+                              }
+                            }),
+                          ),
                       ),
                     ),
                     const SizedBox(width: 8),
@@ -207,13 +220,33 @@ class _SupplierPaymentDialogState extends ConsumerState<SupplierPaymentDialog> {
                       return Text(
                         tr(
                             context,
-                            'لا توجد فواتير مفتوحة بهذه العملة؛ ستُسجل الدفعة كرصيد مقدم.',
-                            'No open invoices in this currency; the payment will be recorded as an advance.'),
+                            'لا توجد فواتير مفتوحة؛ يمكنك تخصيص المبلغ للرصيد الافتتاحي إن وجد، وإلا يبقى غير مخصص.',
+                            'No open invoices. You can settle an opening balance if available; otherwise the amount remains unallocated.'),
                         style: Theme.of(context).textTheme.bodySmall,
                       );
                     }
                     return Column(
                       children: open.map(_invoiceAllocationRow).toList(),
+                    );
+                  },
+                ),
+                FutureBuilder<Map<String, Object?>?>(
+                  future: _openingFuture,
+                  builder: (context, snapshot) {
+                    if (snapshot.hasError) return Text(
+                        tr(context, 'تعذر تحميل الرصيد الافتتاحي',
+                            'Opening balance unavailable'));
+                    final remaining = snapshot.data?['remaining_due_minor'] as int? ?? 0;
+                    if (remaining <= 0) return const SizedBox.shrink();
+                    return CheckboxListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(tr(context, 'تسديد الرصيد الافتتاحي',
+                          'Settle opening balance')),
+                      subtitle: Text('${tr(context, 'المتبقي من الرصيد السابق', 'Opening amount remaining')}: '
+                          '${Money.format(remaining, _currency)}'),
+                      value: _applyToOpening,
+                      onChanged: _saving ? null : (v) =>
+                          setState(() => _applyToOpening = v ?? false),
                     );
                   },
                 ),
@@ -370,6 +403,7 @@ class _SupplierPaymentDialogState extends ConsumerState<SupplierPaymentDialog> {
       if (!accepted || !mounted) return;
       await accounting.recordPayment(
             allowAdvance: amount > due,
+            allocateToOpening: _applyToOpening,
             expectedDueMinor: due,
             supplierId: widget.supplier.id,
             amountMinor: amount,

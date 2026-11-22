@@ -1,0 +1,40 @@
+warning: in the working copy of 'lib/core/database/app_database.dart', LF will be replaced by CRLF the next time Git touches it
+[1mdiff --git a/lib/core/database/app_database.dart b/lib/core/database/app_database.dart[m
+[1mindex 41fd959..98a7b19 100644[m
+[1m--- a/lib/core/database/app_database.dart[m
+[1m+++ b/lib/core/database/app_database.dart[m
+[36m@@ -7,6 +7,7 @@[m [mimport 'purchase_ledger_v4_migration.dart';[m
+ import 'purchase_ledger_v5_migration.dart';[m
+ import 'purchase_ledger_v6_migration.dart';[m
+ import 'purchase_ledger_v7_migration.dart';[m
+[32m+[m[32mimport 'purchase_ledger_v8_migration.dart';[m
+ [m
+ /// SQLite database for the offline-first application.[m
+ /// Monetary values are stored as integer minor units (1/100 of a currency unit).[m
+[36m@@ -36,7 +37,7 @@[m [mclass AppDatabase {[m
+     final root = await getDatabasesPath();[m
+     final db = await openDatabase([m
+       p.join(root, 'purchase_ledger.db'),[m
+[31m-      version: 7,[m
+[32m+[m[32m      version: 8,[m
+       onConfigure: (database) async {[m
+         await database.execute('PRAGMA foreign_keys = ON');[m
+         await database.execute('PRAGMA journal_mode = WAL');[m
+[36m@@ -450,6 +451,7 @@[m [mclass AppDatabase {[m
+     await PurchaseLedgerV5Migration.apply(db);[m
+     await PurchaseLedgerV6Migration.apply(db);[m
+     await PurchaseLedgerV7Migration.apply(db);[m
+[32m+[m[32m    await PurchaseLedgerV8Migration.apply(db);[m
+   }[m
+ [m
+   Future<void> _upgrade(Database db, int oldVersion, int newVersion) async {[m
+[36m@@ -471,6 +473,9 @@[m [mclass AppDatabase {[m
+     if (oldVersion < 7) {[m
+       await PurchaseLedgerV7Migration.apply(db);[m
+     }[m
+[32m+[m[32m    if (oldVersion < 8) {[m
+[32m+[m[32m      await PurchaseLedgerV8Migration.apply(db);[m
+[32m+[m[32m    }[m
+   }[m
+ [m
+   Future<void> close() async {[m

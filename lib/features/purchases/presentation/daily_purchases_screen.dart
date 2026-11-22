@@ -464,58 +464,25 @@ class _DailyPurchasesScreenState extends ConsumerState<DailyPurchasesScreen> {
     );
   }
 
-  Widget _error(String message) {
-    return Center(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: [
-            const Icon(
-              Icons.error_outline,
-              color: AppTheme.danger,
-              size: 40,
-            ),
-
-            const SizedBox(height: 12),
-
-            Text(
-              tr(
-                context,
-                'تعذر تحميل أوراق المشتريات',
-                'Could not load daily sheets',
-              ),
-              textAlign: TextAlign.center,
-              style: const TextStyle(
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-
-            const SizedBox(height: 8),
-
-            Text(
-              message,
-              textAlign: TextAlign.center,
-            ),
-
-            const SizedBox(height: 16),
-
-            OutlinedButton(
-              onPressed: _refresh,
-              child: Text(
-                tr(
-                  context,
-                  'إعادة المحاولة',
-                  'Retry',
-                ),
-              ),
-            ),
-          ],
+  Widget _error(String message) => Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.error_outline, color: AppTheme.danger, size: 40),
+              Text(tr(context, 'تعذر تحميل أوراق المشتريات',
+                  'Could not load daily sheets')),
+              Text(message, textAlign: TextAlign.center),
+              const SizedBox(height: 8),
+              OutlinedButton(
+                  onPressed: _refresh,
+                  child: Text(tr(context, 'إعادة المحاولة', 'Retry'))),
+            ],
+          ),
         ),
-      ),
-    );
-  }
+      );
+
   Future<void> _createSheet() async {
     if (_creatingSheet) return;
     setState(() { _creatingSheet = true; });

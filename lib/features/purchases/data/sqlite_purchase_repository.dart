@@ -22,6 +22,9 @@ class SqlitePurchaseRepository implements PurchaseRepository {
           JOIN supplier_payments p ON p.id = a.payment_id
           LEFT JOIN supplier_payment_reversals pr ON pr.payment_id = p.id
           WHERE a.invoice_id = i.id AND pr.id IS NULL), 0) AS paid_minor,
+        COALESCE((SELECT SUM(c.amount_minor)
+          FROM supplier_opening_credit_allocations c
+          WHERE c.invoice_id = i.id), 0) AS opening_credit_minor,
         COALESCE((SELECT SUM(r.total_minor)
           FROM purchase_returns r WHERE r.invoice_id = i.id), 0) AS returned_minor
       FROM credit_purchase_invoices i
@@ -39,6 +42,7 @@ class SqlitePurchaseRepository implements PurchaseRepository {
               currency: row['currency'] as String,
               totalMinor: row['total_minor'] as int,
               paidMinor: row['paid_minor'] as int,
+              openingCreditMinor: row['opening_credit_minor'] as int,
               returnedMinor: row['returned_minor'] as int,
               dueDate: row['due_date'] as String?,
             ))

@@ -179,6 +179,11 @@ class _InvoiceCard extends ConsumerWidget {
                     label: tr(context, 'المدفوع', 'Paid'),
                     value: Money.format(invoice.paidMinor, invoice.currency,
                         locale: Localizations.localeOf(context).languageCode)),
+                if (invoice.openingCreditMinor > 0)
+                  _AmountInfo(
+                    label: tr(context, 'رصيد افتتاحي مخصص', 'Applied opening credit'),
+                    value: Money.format(invoice.openingCreditMinor, invoice.currency,
+                        locale: Localizations.localeOf(context).languageCode)),
                 _AmountInfo(
                     label: tr(context, 'المتبقي', 'Remaining'),
                     value: Money.format(remaining, invoice.currency,

@@ -103,6 +103,13 @@ class SupplierDocumentDetailScreen extends ConsumerWidget {
         LEFT JOIN supplier_payment_reversals r ON r.payment_id = p.id
         WHERE a.invoice_id = ? ORDER BY p.payment_date, p.id
       ''', [documentId]);
+      data['opening_credit_allocations'] = await db.rawQuery('''
+        SELECT a.amount_minor, a.created_at,
+          o.as_of_date, o.id AS opening_balance_id
+        FROM supplier_opening_credit_allocations a
+        JOIN supplier_opening_balances o ON o.id = a.opening_balance_id
+        WHERE a.invoice_id = ? ORDER BY a.id
+      ''', [documentId]);
       data['returns'] = await db.rawQuery('''
         SELECT r.return_number, r.return_date, r.total_minor,
           r.notes, ri.description AS item_description,
@@ -137,8 +144,17 @@ class SupplierDocumentDetailScreen extends ConsumerWidget {
             WHERE a.payment_id = p.id), 0) AS historical_allocated_minor,
           CASE WHEN EXISTS(SELECT 1 FROM supplier_payment_reversals r
             WHERE r.payment_id = p.id) THEN 0
+            ELSE COALESCE((SELECT SUM(o.amount_minor)
+              FROM supplier_opening_payment_allocations o
+              WHERE o.payment_id = p.id),0)
+          END AS opening_allocated_minor,
+          CASE WHEN EXISTS(SELECT 1 FROM supplier_payment_reversals r
+            WHERE r.payment_id = p.id) THEN 0
             ELSE p.amount_minor - COALESCE((SELECT SUM(a.amount_minor)
             FROM payment_allocations a WHERE a.payment_id = p.id), 0)
+            - COALESCE((SELECT SUM(o.amount_minor)
+              FROM supplier_opening_payment_allocations o
+              WHERE o.payment_id = p.id), 0)
           END AS unallocated_minor
         FROM supplier_payments p
         JOIN suppliers s ON s.id = p.supplier_id WHERE p.id = ?
@@ -151,6 +167,13 @@ class SupplierDocumentDetailScreen extends ConsumerWidget {
         FROM payment_allocations a
         JOIN credit_purchase_invoices i ON i.id = a.invoice_id
         WHERE a.payment_id = ? ORDER BY i.invoice_date, i.id
+      ''', [documentId]);
+      data['opening_allocations'] = await db.rawQuery('''
+        SELECT a.id, a.amount_minor, o.as_of_date,
+          o.currency, o.balance_side
+        FROM supplier_opening_payment_allocations a
+        JOIN supplier_opening_balances o ON o.id = a.opening_balance_id
+        WHERE a.payment_id = ?
       ''', [documentId]);
       data['payments'] = await db.query('supplier_payment_reversals',
           where: 'payment_id = ?', whereArgs: [documentId]);
@@ -205,7 +228,8 @@ class SupplierDocumentDetailScreen extends ConsumerWidget {
               for (final key in const [
                 'receipt_number', 'supplier_name', 'payment_date', 'method',
                 'amount_minor', 'currency', 'allocated_minor',
-                'unallocated_minor', 'historical_allocated_minor', 'notes',
+                'opening_allocated_minor', 'unallocated_minor',
+                'historical_allocated_minor', 'notes',
               ]) if (header.containsKey(key)) key: header[key],
               'reversed': (data['payments'] as List).isNotEmpty ? 1 : 0,
             }),
@@ -288,6 +312,16 @@ class SupplierDocumentDetailScreen extends ConsumerWidget {
               : tr(context, 'الأصناف وتفاصيل التخصيص', 'Items and allocations'),
               data['lines'] as List<Map<String, Object?>>,
               currency: header['currency'] as String?),
+          if (documentType == 'payment')
+            _detailsList(context, tr(context,
+                'تسديد الرصيد الافتتاحي', 'Opening balance settlement'),
+                data['opening_allocations'] as List<Map<String, Object?>>,
+                currency: header['currency'] as String?),
+          if (documentType == 'credit_invoice')
+            _detailsList(context, tr(context,
+                'تخصيصات رصيد المحل الافتتاحي', 'Applied opening credits'),
+                data['opening_credit_allocations'] as List<Map<String, Object?>>,
+                currency: header['currency'] as String?),
           _detailsList(context, tr(context, 'الدفعات والعكس المرتبط', 'Payments and reversals'),
               data['payments'] as List<Map<String, Object?>>,
               currency: header['currency'] as String?),
@@ -405,6 +439,13 @@ const _labels = <String, String>{
   'discount_minor':'الخصم', 'tax_minor':'الضريبة',
   'initial_supplier_payment_id':'رقم الدفعة الأولى',
   'allocated_minor':'المبلغ المخصص للفواتير',
+  'opening_allocated_minor':'المبلغ المسدد من الرصيد الافتتاحي',
+  'credit_allocated_minor':'الرصيد الافتتاحي المخصص للفواتير',
+  'opening_balance_id':'مرجع الرصيد الافتتاحي',
+  'as_of_date':'تاريخ الرصيد الافتتاحي',
+  'previous_signed_minor':'الرصيد قبل التصحيح',
+  'new_signed_minor':'الرصيد بعد التصحيح',
+  'signed_delta_minor':'فرق التصحيح',
   'historical_allocated_minor':'التخصيصات الأصلية المحفوظة للتدقيق',
   'reversal_date':'تاريخ العكس',
   'unallocated_minor':'الرصيد غير المخصص',
@@ -453,6 +494,13 @@ const _labelsEn = <String, String>{
   'discount_minor':'Discount', 'tax_minor':'Tax',
   'initial_supplier_payment_id':'Initial payment',
   'allocated_minor':'Allocated to invoices',
+  'opening_allocated_minor':'Allocated to opening balance',
+  'credit_allocated_minor':'Opening credit allocated to invoices',
+  'opening_balance_id':'Opening balance reference',
+  'as_of_date':'Opening balance date',
+  'previous_signed_minor':'Balance before correction',
+  'new_signed_minor':'Balance after correction',
+  'signed_delta_minor':'Correction amount',
   'historical_allocated_minor':'Historical allocations (audit)',
   'reversal_date':'Reversal date', 'unallocated_minor':'Unallocated balance',
   'invoice_total_minor':'Original invoice total',
@@ -483,6 +531,10 @@ String _detailValue(BuildContext context, String key, Object? raw) {
     'reverse':'عكس',
     'reversal':'قيد عكسي', 'adjustment':'تسوية',
     'opening_balance':'رصيد افتتاحي',
+    'opening_balance_correction':'تصحيح رصيد افتتاحي',
+    'supplier_opening_balance':'رصيد افتتاحي للمورد',
+    'supplier_opening_credit':'تخصيص رصيد المحل الافتتاحي',
+    'allocate':'تخصيص', 'correct':'تصحيح',
     'cash':'نقداً', 'bank_transfer':'تحويل بنكي',
     'wallet':'محفظة', 'cheque':'شيك', 'other':'أخرى',
     'daily_outstanding':'مستحق يومي', 'supplier_account':'حساب مورد',
@@ -505,6 +557,10 @@ String _detailValue(BuildContext context, String key, Object? raw) {
     'create':'Created', 'update':'Updated', 'archive':'Archived',
     'reverse':'Reversed', 'reversal':'Reversal',
     'adjustment':'Adjustment', 'opening_balance':'Opening balance',
+    'opening_balance_correction':'Opening balance correction',
+    'supplier_opening_balance':'Supplier opening balance',
+    'supplier_opening_credit':'Opening shop credit allocation',
+    'allocate':'Allocated', 'correct':'Corrected',
     'cash':'Cash', 'bank_transfer':'Bank transfer', 'wallet':'Wallet',
     'cheque':'Cheque', 'other':'Other', 'daily_outstanding':'Daily outstanding',
     'supplier_account':'Supplier account', 'person':'Personal account',

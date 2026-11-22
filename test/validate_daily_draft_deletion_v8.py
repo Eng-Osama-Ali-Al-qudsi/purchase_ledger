@@ -177,7 +177,10 @@ class DailyDraftDeletionMigration(unittest.TestCase):
         self.assertEqual(10, len(names))
         widths = re.findall(r'^\s*\d+: pw.FlexColumnWidth\(', part, flags=re.M)
         self.assertEqual(10, len(widths))
-        self.assertIn('fontSize: header ? 10 : 8.8', PDF)
+        # Verify readable body fonts without pinning the legacy 8.8pt size.
+        sizes = re.findall(r'fontSize: header \? ([0-9.]+) : ([0-9.]+)', PDF)
+        self.assertTrue(sizes)
+        self.assertTrue(all(float(body) >= 9.2 for _, body in sizes))
 
 
 if __name__ == '__main__':

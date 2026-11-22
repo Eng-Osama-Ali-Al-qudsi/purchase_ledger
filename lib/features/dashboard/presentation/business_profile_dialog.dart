@@ -5,7 +5,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../app/providers.dart';
 import '../../../core/attachments/attachment_service.dart';
+import '../../../core/database/app_database.dart';
 import '../../../core/localization/app_strings.dart';
+import '../../../core/settings/currency_settings.dart';
 
 class BusinessProfileDialog extends ConsumerStatefulWidget {
   const BusinessProfileDialog({super.key, this.profile});
@@ -37,6 +39,7 @@ class _BusinessProfileDialogState extends ConsumerState<BusinessProfileDialog> {
   late final _city =
       TextEditingController(text: widget.profile?['city'] as String? ?? '');
   String _currency = 'YER';
+  late Future<List<String>> _currenciesFuture;
   String? _logoPath;
   bool _saving = false;
   String? _error;
@@ -45,7 +48,14 @@ class _BusinessProfileDialogState extends ConsumerState<BusinessProfileDialog> {
   void initState() {
     super.initState();
     _currency = widget.profile?['default_currency'] as String? ?? 'YER';
+    _currenciesFuture = _loadCurrencies();
     _logoPath = widget.profile?['logo_path'] as String?;
+  }
+
+  Future<List<String>> _loadCurrencies() async {
+    final configured = await CurrencySettings.enabled(
+        await AppDatabase.instance.database);
+    return (<String>{...configured, _currency}.toList()..sort());
   }
 
   @override
@@ -115,18 +125,19 @@ class _BusinessProfileDialogState extends ConsumerState<BusinessProfileDialog> {
                           child: _input(_city, tr(context, 'المدينة', 'City'))),
                       const SizedBox(width: 8),
                       Expanded(
-                        child: DropdownButtonFormField<String>(
-                          initialValue: _currency,
-                          decoration: InputDecoration(
-                              labelText: tr(context, 'العملة الافتراضية',
-                                  'Default currency')),
-                          items: const [
-                            DropdownMenuItem(value: 'YER', child: Text('YER')),
-                            DropdownMenuItem(value: 'SAR', child: Text('SAR')),
-                            DropdownMenuItem(value: 'USD', child: Text('USD')),
-                          ],
-                          onChanged: (value) =>
-                              setState(() => _currency = value ?? 'YER'),
+                        child: FutureBuilder<List<String>>(
+                          future: _currenciesFuture,
+                          builder: (context, snapshot) =>
+                            DropdownButtonFormField<String>(
+                              key: ValueKey('profile-currency-$_currency'),
+                              initialValue: _currency,
+                              decoration: InputDecoration(labelText: tr(context,
+                                'العملة الافتراضية', 'Default currency')),
+                              items: [for (final code in snapshot.data ?? [_currency])
+                                DropdownMenuItem(value: code, child: Text(code))],
+                              onChanged: !snapshot.hasData ? null : (value) =>
+                                  setState(() => _currency = value ?? _currency),
+                            ),
                         ),
                       ),
                     ],
@@ -197,9 +208,12 @@ class _BusinessProfileDialogState extends ConsumerState<BusinessProfileDialog> {
       ref.invalidate(businessProfileProvider);
       if (mounted) Navigator.pop(context, true);
     } catch (error) {
-      if (mounted) setState(() => _error = error.toString());
-    } finally {
-      if (mounted) setState(() => _saving = false);
+      if (mounted) {
+        setState(() {
+          _error = error.toString();
+          _saving = false;
+        });
+      }
     }
   }
 }

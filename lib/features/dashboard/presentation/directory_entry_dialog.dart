@@ -268,9 +268,12 @@ class _DirectoryEntryDialogState extends ConsumerState<DirectoryEntryDialog> {
       }
       if (mounted) Navigator.of(context).pop(true);
     } catch (error) {
-      if (mounted) setState(() => _error = error.toString());
-    } finally {
-      if (mounted) setState(() => _saving = false);
+      if (mounted) {
+        setState(() {
+          _error = error.toString();
+          _saving = false;
+        });
+      }
     }
   }
 }

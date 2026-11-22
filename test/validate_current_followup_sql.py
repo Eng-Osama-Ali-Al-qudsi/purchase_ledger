@@ -33,6 +33,9 @@ class SupplierOverviewFollowupTests(unittest.TestCase):
             id INTEGER PRIMARY KEY, invoice_id INTEGER, payment_id INTEGER,
             amount_minor INTEGER
           );
+          CREATE TABLE supplier_opening_credit_allocations (
+            id INTEGER PRIMARY KEY, invoice_id INTEGER, amount_minor INTEGER
+          );
           CREATE TABLE supplier_payments (
             id INTEGER PRIMARY KEY, supplier_id INTEGER,
             currency TEXT, payment_date TEXT, amount_minor INTEGER
@@ -94,8 +97,9 @@ class SupplierOverviewFollowupTests(unittest.TestCase):
             else 'partial' if row[1] > 0 or row[2] > 0 else 'unpaid'
             for row in rows
         ]
-        # List order: id, number, date, currency, total, due, allocated, returned.
-        list_states = states([(r[4], r[6], r[7]) for r in listed])
+        # List order: id, number, date, currency, total, due,
+        # allocated (payments + opening credit), opening credit, returned.
+        list_states = states([(r[4], r[6], r[8]) for r in listed])
         self.assertEqual({'unpaid': 2, 'partial': 1, 'paid': 2},
                          {status: states(summary).count(status)
                           for status in ('unpaid', 'partial', 'paid')})

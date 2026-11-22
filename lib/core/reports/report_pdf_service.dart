@@ -35,7 +35,7 @@ class ReportPdfService {
           // Seven Arabic columns require a wider printable area so labels
           // and figures remain legible rather than being clipped in portrait.
           pageFormat: PdfPageFormat.a4.landscape,
-          margin: const pw.EdgeInsets.fromLTRB(26, 28, 26, 30),
+          margin: const pw.EdgeInsets.fromLTRB(23, 23, 23, 25),
           header: (context) => _documentHeader(
             font: font,
             shopName:
@@ -72,7 +72,7 @@ class ReportPdfService {
                   'الرصيد الافتتاحي للفترة',
                   'رصيد افتتاحي',
                   'OPENING',
-                  statement.periodFrom ?? '—',
+                  _reportDate(statement.periodFrom ?? 'البداية'),
                 ],
               ),
               ...statement.movements.map((movement) {
@@ -88,10 +88,10 @@ class ReportPdfService {
                     _money(movement.runningBalanceMinor, statement.currency),
                     credit == 0 ? '' : _money(credit, statement.currency),
                     debit == 0 ? '' : _money(debit, statement.currency),
-                    movement.details,
+                    localizeSystemMovementDescription(movement.details),
                     _movementLabel(movement.movementType),
                     movement.documentNumber,
-                    movement.entryDate,
+                    _reportDate(movement.entryDate),
                   ],
                 );
               }),
@@ -100,7 +100,7 @@ class ReportPdfService {
             return [
               _supplierInfo(
                   font, statement, branchName, buyerName, managerName),
-              pw.SizedBox(height: 12),
+              pw.SizedBox(height: 8),
               pw.Table(
                 border: pw.TableBorder.all(
                   color: PdfColors.blueGrey300,
@@ -117,7 +117,7 @@ class ReportPdfService {
                 },
                 children: rows,
               ),
-              pw.SizedBox(height: 14),
+              pw.SizedBox(height: 6),
               _summaryBlock(
                   font,
                   [
@@ -125,12 +125,11 @@ class ReportPdfService {
                     ('إجمالي المدفوعات', statement.totalPaymentsMinor),
                     ('إجمالي المرتجعات', statement.totalReturnsMinor),
                     ('صافي التسويات', statement.totalAdjustmentsMinor),
+                    ('تصحيحات الرصيد الافتتاحي', statement.totalOpeningCorrectionsMinor),
                     ('الرصيد الختامي', statement.closingBalanceMinor),
                   ],
-                  statement.currency),
-              pw.SizedBox(height: 10),
-              _balanceDescription(
-                  font, statement.closingBalanceMinor, statement.currency),
+                  statement.currency,
+                  closingBalanceMinor: statement.closingBalanceMinor),
             ];
           },
         ),
@@ -196,7 +195,7 @@ class ReportPdfService {
       document.addPage(
         pw.MultiPage(
           pageFormat: PdfPageFormat.a4.landscape,
-          margin: const pw.EdgeInsets.fromLTRB(22, 24, 22, 28),
+          margin: const pw.EdgeInsets.fromLTRB(22, 22, 22, 25),
           header: (context) => _documentHeader(
             font: font,
             shopName: report.shopName,
@@ -205,7 +204,7 @@ class ReportPdfService {
             address: report.shopAddress,
             reportTitle: 'تقرير تسليم المشتريات اليومية',
             reportSubtitle:
-                '${report.sheet.sheetNumber} • ${report.sheet.purchaseDate}',
+                '${report.sheet.sheetNumber} - ${report.sheet.purchaseDate}',
             logoBytes: logoBytes,
           ),
           footer: (context) => _footer(font, context),
@@ -260,7 +259,7 @@ class ReportPdfService {
 
             return [
               _handoverMetadata(font, report),
-              pw.SizedBox(height: 10),
+              pw.SizedBox(height: 7),
               pw.Table(
                 border: pw.TableBorder.all(
                   color: PdfColors.blueGrey300,
@@ -280,7 +279,7 @@ class ReportPdfService {
                 },
                 children: tableRows,
               ),
-              pw.SizedBox(height: 12),
+              pw.SizedBox(height: 6),
               ...report.totalsByCurrency.map(
                 (total) => _summaryBlock(
                     font,
@@ -312,7 +311,7 @@ class ReportPdfService {
                         crossAxisAlignment: pw.CrossAxisAlignment.end,
                         children: [
                           _arabicText(font,
-                              '${amendment.amendmentNumber} • ${amendment.reason}',
+                              '${amendment.amendmentNumber} - ${amendment.reason}',
                               bold: true),
                           _arabicText(font, amendment.details, size: 9),
                           if (amendment.currency != null &&
@@ -365,7 +364,7 @@ class ReportPdfService {
     Uint8List? logoBytes,
   }) {
     return pw.Container(
-      padding: const pw.EdgeInsets.only(bottom: 9),
+      padding: const pw.EdgeInsets.only(bottom: 6),
       decoration: const pw.BoxDecoration(
         border: pw.Border(
           bottom: pw.BorderSide(color: PdfColors.teal700, width: 1.4),
@@ -386,21 +385,19 @@ class ReportPdfService {
             child: pw.Column(
               crossAxisAlignment: pw.CrossAxisAlignment.end,
               children: [
-                _arabicText(font, shopName, size: 17, bold: true),
+                _arabicText(font, shopName, size: 16.5, bold: true),
                 if (shopNumber != null && shopNumber.isNotEmpty)
                   _arabicText(font, 'رقم المحل: $shopNumber', size: 8),
                 if (address != null && address.isNotEmpty)
                   _arabicText(font, address, size: 8),
                 if (phone != null && phone.isNotEmpty)
-                  pw.Text(phone,
-                      textDirection: pw.TextDirection.ltr,
-                      style: const pw.TextStyle(fontSize: 8)),
+                  _arabicText(font, phone, size: 9),
               ],
             ),
           ),
           pw.SizedBox(width: 16),
           pw.Container(
-            padding: const pw.EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              padding: const pw.EdgeInsets.symmetric(horizontal: 12, vertical: 6),
             decoration: pw.BoxDecoration(
               color: PdfColors.teal800,
               borderRadius: pw.BorderRadius.circular(5),
@@ -409,13 +406,56 @@ class ReportPdfService {
               crossAxisAlignment: pw.CrossAxisAlignment.end,
               children: [
                 _arabicText(font, reportTitle,
-                    size: 12, bold: true, color: PdfColors.white),
+                    size: 16, bold: true, color: PdfColors.white),
                 _arabicText(font, reportSubtitle,
-                    size: 9, color: PdfColors.white),
+                    size: 10.0, color: PdfColors.white),
               ],
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  // A semantic three-column grid: a label is always immediately adjacent to
+  // its value, and the value can wrap within its own flexible column. The old
+  // fixed 184pt cards used a 63pt label column, clipping longer Arabic labels.
+  static pw.Widget _metadataGrid(
+      ShapedFont font, List<(String, String, bool)> fields) {
+    // Long descriptions get two wide columns instead of forcing a truncated
+    // value into a narrow cell. Normal metadata retains three compact columns.
+    final columnCount = fields.any((field) => field.$2.runes.length > 39)
+        ? 2 : 3;
+    final rows = <pw.TableRow>[];
+    for (var index = 0; index < fields.length; index += columnCount) {
+      rows.add(pw.TableRow(children: [
+        for (var column = 0; column < columnCount; column++)
+          pw.Padding(
+            padding: const pw.EdgeInsets.symmetric(horizontal: 5, vertical: 4),
+            child: index + column < fields.length
+                ? _infoItem(
+                    font,
+                    fields[index + column].$1,
+                    fields[index + column].$2,
+                    ltr: fields[index + column].$3,
+                  )
+                : pw.SizedBox(),
+          ),
+      ]));
+    }
+    return pw.Container(
+      padding: const pw.EdgeInsets.all(4),
+      decoration: pw.BoxDecoration(
+        color: PdfColors.grey100,
+        border: pw.Border.all(color: PdfColors.grey300, width: .5),
+        borderRadius: pw.BorderRadius.circular(4),
+      ),
+      child: pw.Table(
+        columnWidths: {
+          for (var column = 0; column < columnCount; column++)
+            column: const pw.FlexColumnWidth(1),
+        },
+        children: rows,
       ),
     );
   }
@@ -427,62 +467,40 @@ class ReportPdfService {
     String? buyerName,
     String? managerName,
   ) {
-    return pw.Container(
-      padding: const pw.EdgeInsets.all(9),
-      decoration: pw.BoxDecoration(
-        color: PdfColors.grey100,
-        border: pw.Border.all(color: PdfColors.grey300),
-        borderRadius: pw.BorderRadius.circular(5),
-      ),
-      child: pw.Wrap(
-        spacing: 9,
-        runSpacing: 5,
-        children: [
-          _infoItem(font, 'المورد', statement.supplierName),
-          if (statement.supplierPhone != null)
-            _infoItem(font, 'هاتف المورد', statement.supplierPhone!, ltr: true),
-          if (statement.supplierAddress != null)
-            _infoItem(font, 'عنوان المورد', statement.supplierAddress!),
-          _infoItem(font, 'العملة', statement.currency, ltr: true),
-          _infoItem(font, 'تاريخ الإصدار',
-              DateTime.now().toIso8601String().substring(0, 10), ltr: true),
-          _infoItem(font, 'من تاريخ', statement.periodFrom ?? 'البداية',
-              ltr: true),
-          _infoItem(font, 'إلى تاريخ', statement.periodTo ?? 'حتى اليوم',
-              ltr: true),
-          if (branchName != null) _infoItem(font, 'الفرع', branchName),
-          if (managerName != null) _infoItem(font, 'المدير', managerName),
-          if (buyerName != null) _infoItem(font, 'مسؤول المشتريات', buyerName),
-        ],
-      ),
-    );
+    return _metadataGrid(font, [
+      ('المورد', statement.supplierName, false),
+      if (statement.supplierPhone?.isNotEmpty == true)
+        ('هاتف المورد', statement.supplierPhone!, true),
+      if (statement.supplierAddress?.isNotEmpty == true)
+        ('عنوان المورد', statement.supplierAddress!, false),
+      ('العملة', statement.currency, true),
+      ('تاريخ الإصدار', _reportDate(DateTime.now().toIso8601String()), true),
+      ('من تاريخ', _reportDate(statement.periodFrom ?? 'البداية'), false),
+      ('إلى تاريخ', _reportDate(statement.periodTo ?? 'حتى اليوم'), false),
+      if (branchName?.isNotEmpty == true) ('الفرع', branchName!, false),
+      if (managerName?.isNotEmpty == true) ('المدير', managerName!, false),
+      if (buyerName?.isNotEmpty == true)
+        ('مسؤول المشتريات', buyerName!, false),
+    ]);
   }
 
   static pw.Widget _handoverMetadata(
     ShapedFont font,
     DailyHandoverReport report,
   ) {
-    return pw.Container(
-      padding: const pw.EdgeInsets.all(8),
-      decoration: pw.BoxDecoration(
-        color: PdfColors.grey100,
-        border: pw.Border.all(color: PdfColors.grey300),
-        borderRadius: pw.BorderRadius.circular(4),
-      ),
-      child: pw.Wrap(
-        spacing: 9,
-        runSpacing: 5,
-        children: [
-          _infoItem(font, 'رقم الورقة', report.sheet.sheetNumber, ltr: true),
-          _infoItem(font, 'التاريخ', report.sheet.purchaseDate, ltr: true),
-          _infoItem(font, 'الفرع', report.branchName ?? '—'),
-          _infoItem(font, 'رقم الفرع', report.branchCode ?? '—', ltr: true),
-          _infoItem(font, 'المدير', report.managerName ?? '—'),
-          _infoItem(font, 'مسؤول المشتريات', report.buyerName ?? '—'),
-          _infoItem(font, 'حالة الورقة', _sheetStatus(report.sheet.status)),
-        ],
-      ),
-    );
+    return _metadataGrid(font, [
+      ('رقم الورقة', report.sheet.sheetNumber, true),
+      ('التاريخ', _reportDate(report.sheet.purchaseDate), true),
+      if (report.branchName?.isNotEmpty == true)
+        ('الفرع', report.branchName!, false),
+      if (report.branchCode?.isNotEmpty == true)
+        ('رقم الفرع', report.branchCode!, true),
+      if (report.managerName?.isNotEmpty == true)
+        ('المدير', report.managerName!, false),
+      if (report.buyerName?.isNotEmpty == true)
+        ('مسؤول المشتريات', report.buyerName!, false),
+      ('حالة الورقة', _sheetStatus(report.sheet.status), false),
+    ]);
   }
 
   static pw.Widget _infoItem(
@@ -491,102 +509,146 @@ class ReportPdfService {
     String value, {
     bool ltr = false,
   }) {
-    // Four compact metadata pairs per landscape A4 row. Keeping the label
-    // and value horizontally aligned avoids a tall block of empty whitespace.
-    return pw.SizedBox(
-      width: 184,
-      child: pw.Row(
-        crossAxisAlignment: pw.CrossAxisAlignment.start,
-        children: [
-          pw.Expanded(
-            flex: 3,
-            child: ltr
-                ? pw.Text(value, textDirection: pw.TextDirection.ltr,
-                    style: const pw.TextStyle(fontSize: 10))
-                : _arabicText(font, value, size: 10, bold: true),
-          ),
-          pw.SizedBox(width: 5),
-          pw.SizedBox(
-            width: 63,
-            child: _arabicText(font, '$label:', size: 8.8,
-                color: PdfColors.grey700),
-          ),
-        ],
-      ),
+    // An LTR fallback can only use a Latin core font for ASCII text.
+    final asciiValue = !RegExp(r'[^\x00-\x7F]').hasMatch(value);
+    return pw.Row(
+      crossAxisAlignment: pw.CrossAxisAlignment.start,
+      children: [
+        pw.Expanded(
+          child: ltr && asciiValue
+              ? pw.Text(
+                  value,
+                  textDirection: pw.TextDirection.ltr,
+                  style: const pw.TextStyle(fontSize: 10),
+                )
+              : _arabicText(font, value, size: 10.1),
+        ),
+        pw.SizedBox(width: 5),
+        _arabicText(font, '$label:', size: 9.2,
+            color: PdfColors.grey700),
+      ],
     );
   }
 
+  static String _reportDate(String value) {
+    final match = RegExp(r'^(\d{4})-(\d{2})-(\d{2})').firstMatch(value);
+    if (match == null) return value;
+    return '${match.group(3)}/${match.group(2)}/${match.group(1)}';
+  }
+
+  /// Translate only known SYSTEM-GENERATED descriptions on display. Never
+  /// alter arbitrary supplier notes or persist the translated presentation.
+  static String localizeSystemMovementDescription(String description) {
+    final normalized = description.trim();
+    const known = <String, String>{
+      'Credit purchase invoice': 'فاتورة مشتريات آجلة',
+      'Supplier payment': 'دفعة للمورد',
+      'Purchase return': 'مرتجع مشتريات',
+      'Daily supplier purchase': 'شراء يومي على حساب المورد',
+      'Supplier adjustment': 'تسوية حساب المورد',
+      'Supplier opening balance': 'رصيد افتتاحي للمورد',
+      'Opening balance': 'رصيد افتتاحي',
+      'Opening balance correction': 'تصحيح الرصيد الافتتاحي',
+      'Daily purchase linked to supplier account': 'شراء يومي على حساب المورد',
+      'Account adjustment': 'تسوية حساب المورد',
+      'Reversal': 'عكس حركة',
+    };
+    const generatedPrefixes = <String, String>{
+      'Opening balance correction: ': 'تصحيح الرصيد الافتتاحي: ',
+      'Payment reversal: ': 'عكس دفعة: ',
+    };
+    for (final entry in generatedPrefixes.entries) {
+      if (normalized.startsWith(entry.key)) {
+        // Everything after the known system prefix is the user's own note.
+        return '${entry.value}${normalized.substring(entry.key.length)}';
+      }
+    }
+    for (final entry in known.entries) {
+      if (normalized.toLowerCase() == entry.key.toLowerCase()) {
+        return entry.value;
+      }
+      // A document identifier is appended by some older versions.
+      final prefix = '${entry.key} ';
+      if (normalized.toLowerCase().startsWith(prefix.toLowerCase())) {
+        final suffix = normalized.substring(prefix.length);
+        if (RegExp(r'^(?:#?\d+|(?:INV|PAY|SP|DPO)-[A-Za-z0-9-]+)$', caseSensitive: false)
+            .hasMatch(suffix)) {
+          return '${entry.value} $suffix';
+        }
+      }
+    }
+    return description;
+  }
+
+  /// This must be a *direct* spanning Table child of MultiPage. Wrapping the
+  /// table in Container makes a whole multi-row financial summary indivisible,
+  /// pushing it to the next page despite room for most of its rows.
   static pw.Widget _summaryBlock(
     ShapedFont font,
     List<(String, int)> values,
-    String currency,
-  ) {
-    return pw.Container(
-      width: double.infinity,
-      padding: const pw.EdgeInsets.all(9),
-      margin: const pw.EdgeInsets.only(bottom: 8),
-      decoration: pw.BoxDecoration(
-        color: PdfColors.teal50,
-        border: pw.Border.all(color: PdfColors.teal200),
-        borderRadius: pw.BorderRadius.circular(5),
-      ),
-      child: pw.Wrap(
-        spacing: 18,
-        runSpacing: 8,
-        children: [
-          for (final item in values)
-            pw.Column(
-              crossAxisAlignment: pw.CrossAxisAlignment.end,
-              children: [
-                _arabicText(font, item.$1, size: 9, color: PdfColors.grey700),
-                pw.Text(
-                  _money(item.$2, currency),
-                  textDirection: pw.TextDirection.ltr,
-                  style: pw.TextStyle(
-                    fontSize: 10,
-                    fontWeight: pw.FontWeight.bold,
-                    color: PdfColors.teal900,
-                  ),
-                ),
-              ],
-            ),
-        ],
-      ),
-    );
-  }
-
-  static pw.Widget _balanceDescription(
-    ShapedFont font,
-    int balance,
-    String currency,
-  ) {
-    final label = balance > 0
-        ? 'المبلغ الختامي مستحق للمورد على المحل'
-        : balance < 0
-            ? 'يوجد رصيد مقدم للمحل لدى المورد'
-            : 'الحساب متوازن ولا يوجد رصيد مستحق';
-    return pw.Container(
-      alignment: pw.Alignment.centerRight,
-      padding: const pw.EdgeInsets.all(8),
-      decoration: pw.BoxDecoration(
-        border: pw.Border.all(color: PdfColors.teal300),
-        borderRadius: pw.BorderRadius.circular(4),
-      ),
-      child: pw.Row(
-        mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-        children: [
-          pw.Text(
-            _money(balance.abs(), currency),
-            textDirection: pw.TextDirection.ltr,
-            style: pw.TextStyle(
-              fontSize: 11,
-              fontWeight: pw.FontWeight.bold,
-              color: balance < 0 ? PdfColors.green800 : PdfColors.red800,
-            ),
+    String currency, {
+    int? closingBalanceMinor,
+  }) {
+    final rows = <pw.TableRow>[];
+    for (var offset = 0; offset < values.length; offset += 3) {
+      rows.add(pw.TableRow(children: [
+        for (var column = 0; column < 3; column++)
+          pw.Container(
+            color: PdfColors.teal50,
+            padding: const pw.EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+            child: column + offset < values.length
+                ? pw.Column(
+                    crossAxisAlignment: pw.CrossAxisAlignment.end,
+                    mainAxisSize: pw.MainAxisSize.min,
+                    children: [
+                      _arabicText(font, values[column + offset].$1,
+                          size: 9.6, color: PdfColors.grey700),
+                      pw.Text(
+                        _money(values[column + offset].$2, currency),
+                        textDirection: pw.TextDirection.ltr,
+                        style: pw.TextStyle(
+                          fontSize: 11.2,
+                          fontWeight: pw.FontWeight.bold,
+                          color: PdfColors.teal900,
+                        ),
+                      ),
+                    ],
+                  )
+                : pw.SizedBox(),
           ),
-          _arabicText(font, label, size: 10, bold: true),
-        ],
-      ),
+      ]));
+    }
+    if (closingBalanceMinor != null) {
+      final label = closingBalanceMinor > 0
+          ? 'المبلغ الختامي مستحق للمورد على المحل'
+          : closingBalanceMinor < 0
+              ? 'يوجد رصيد مقدم للمحل لدى المورد'
+              : 'الحساب متوازن ولا يوجد رصيد مستحق';
+      rows.add(pw.TableRow(children: [
+        pw.Padding(
+          padding: const pw.EdgeInsets.all(6),
+          child: pw.Text(_money(closingBalanceMinor.abs(), currency),
+            textDirection: pw.TextDirection.ltr,
+            style: pw.TextStyle(fontSize: 12,
+                fontWeight: pw.FontWeight.bold,
+                color: closingBalanceMinor < 0
+                    ? PdfColors.green800 : PdfColors.red800)),
+        ),
+        pw.Padding(
+          padding: const pw.EdgeInsets.all(6),
+          child: _arabicText(font, label, size: 10, bold: true),
+        ),
+        pw.SizedBox(),
+      ]));
+    }
+    return pw.Table(
+      border: pw.TableBorder.all(color: PdfColors.teal200, width: .45),
+      columnWidths: const {
+        0: pw.FlexColumnWidth(1),
+        1: pw.FlexColumnWidth(1),
+        2: pw.FlexColumnWidth(1),
+      },
+      children: rows,
     );
   }
 
@@ -604,14 +666,14 @@ class ReportPdfService {
             RegExp(r'^[0-9,.\- ]+(?: [A-Z]{3})?$').hasMatch(value) ||
                 RegExp(r'^[A-Z0-9\-]+$').hasMatch(value);
         return pw.Container(
-          padding: const pw.EdgeInsets.symmetric(horizontal: 4, vertical: 5),
+          padding: const pw.EdgeInsets.symmetric(horizontal: 4, vertical: 3.8),
           alignment: pw.Alignment.centerRight,
           child: isNumeric
               ? pw.Text(
                   value,
                   textDirection: pw.TextDirection.ltr,
                   style: pw.TextStyle(
-                    fontSize: header ? 10 : 8.8,
+                    fontSize: header ? 10.1 : 9.4,
                     fontWeight:
                         header ? pw.FontWeight.bold : pw.FontWeight.normal,
                     color: header ? PdfColors.white : PdfColors.black,
@@ -620,7 +682,7 @@ class ReportPdfService {
               : _arabicText(
                   font,
                   value,
-                  size: header ? 10 : 8.8,
+                  size: header ? 10.1 : 9.4,
                   bold: header,
                   color: header ? PdfColors.white : PdfColors.black,
                 ),
@@ -661,8 +723,8 @@ class ReportPdfService {
       ),
       child: _arabicText(
         font,
-        'دفتر المشتريات • صفحة ${context.pageNumber} من ${context.pagesCount}',
-        size: 7,
+        'دفتر المشتريات | صفحة ${context.pageNumber} من ${context.pagesCount}',
+        size: 8,
         color: PdfColors.grey700,
       ),
     );
@@ -709,12 +771,12 @@ class ReportPdfService {
     };
     if (operation.isSupplierAccount) {
       return operation.amountPaidMinor > 0
-          ? 'حساب المورد • دفعة عند الشراء: $method'
+          ? 'حساب المورد - دفعة عند الشراء: $method'
           : 'حساب المورد';
     }
     if (operation.amountPaidMinor <= 0) return 'آجل';
     if (operation.amountPaidMinor < operation.totalMinor) {
-      return 'مدفوع جزئياً • $method';
+      return 'مدفوع جزئياً - $method';
     }
     return method;
   }
@@ -723,6 +785,8 @@ class ReportPdfService {
     switch (type) {
       case 'opening_balance':
         return 'رصيد افتتاحي';
+      case 'opening_balance_correction':
+        return 'تصحيح الرصيد الافتتاحي';
       case 'credit_invoice':
         return 'مشتريات آجلة';
       case 'payment':

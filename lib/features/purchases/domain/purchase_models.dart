@@ -8,6 +8,7 @@ class InvoiceSummary {
     required this.currency,
     required this.totalMinor,
     required this.paidMinor,
+    this.openingCreditMinor = 0,
     required this.returnedMinor,
     required this.dueDate,
   });
@@ -20,11 +21,12 @@ class InvoiceSummary {
   final String currency;
   final int totalMinor;
   final int paidMinor;
+  final int openingCreditMinor;
   final int returnedMinor;
   final String? dueDate;
 
   int get remainingMinor {
-    final remaining = totalMinor - paidMinor - returnedMinor;
+    final remaining = totalMinor - paidMinor - openingCreditMinor - returnedMinor;
     return remaining > 0 ? remaining : 0;
   }
 }

@@ -5,9 +5,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../app/providers.dart';
 import '../../../core/attachments/attachment_service.dart';
+import '../../../core/database/app_database.dart';
 import '../../../core/localization/app_strings.dart';
+import '../../../core/settings/currency_settings.dart';
 import '../../../core/utils/money.dart';
 import '../domain/purchase_line.dart';
+import 'product_catalog_picker.dart';
 
 class PurchaseEntryDialog extends ConsumerStatefulWidget {
   const PurchaseEntryDialog(
@@ -36,6 +39,7 @@ class _PurchaseEntryDialogState extends ConsumerState<PurchaseEntryDialog> {
   DateTime _receivedAt = DateTime.now();
   AttachmentDraft? _attachment;
   String _currency = 'YER';
+  late Future<List<String>> _currenciesFuture;
   String _paymentMethod = 'cash';
   bool _currencyChanged = false;
   bool _saving = false;
@@ -47,15 +51,22 @@ class _PurchaseEntryDialogState extends ConsumerState<PurchaseEntryDialog> {
   void initState() {
     super.initState();
     _supplierId = widget.initialSupplierId;
+    _currenciesFuture = _loadCurrencies();
     ref.read(businessProfileProvider.future).then((profile) {
       final currency = profile?['default_currency'] as String?;
       if (mounted &&
           !_currencyChanged &&
           currency != null &&
-          ['YER', 'SAR', 'USD'].contains(currency)) {
+          currency.trim().isNotEmpty) {
         setState(() => _currency = currency);
       }
     });
+  }
+
+  Future<List<String>> _loadCurrencies() async {
+    final configured = await CurrencySettings.enabled(
+        await AppDatabase.instance.database);
+    return configured.toList()..sort();
   }
 
   @override
@@ -177,19 +188,22 @@ class _PurchaseEntryDialogState extends ConsumerState<PurchaseEntryDialog> {
                             validator: _dateValidator)),
                     const SizedBox(width: 8),
                     Expanded(
-                      child: DropdownButtonFormField<String>(
-                        initialValue: _currency,
-                        decoration: InputDecoration(
-                            labelText: tr(context, 'العملة', 'Currency')),
-                        items: const [
-                          DropdownMenuItem(value: 'YER', child: Text('YER')),
-                          DropdownMenuItem(value: 'SAR', child: Text('SAR')),
-                          DropdownMenuItem(value: 'USD', child: Text('USD')),
-                        ],
-                        onChanged: (value) => setState(() {
-                          _currency = value ?? 'YER';
-                          _currencyChanged = true;
-                        }),
+                      child: FutureBuilder<List<String>>(
+                        future: _currenciesFuture,
+                        builder: (context, snapshot) =>
+                          DropdownButtonFormField<String>(
+                            key: ValueKey('purchase-currency-$_currency'),
+                            initialValue: _currency,
+                            decoration: InputDecoration(labelText: tr(context,
+                                'العملة', 'Currency')),
+                            items: [for (final code in <String>{
+                              ...?snapshot.data, _currency})
+                              DropdownMenuItem(value: code, child: Text(code))],
+                            onChanged: !snapshot.hasData ? null : (value) => setState(() {
+                              _currency = value ?? _currency;
+                              _currencyChanged = true;
+                            }),
+                          ),
                       ),
                     ),
                   ],
@@ -406,13 +420,32 @@ class _PurchaseEntryDialogState extends ConsumerState<PurchaseEntryDialog> {
                   ),
               ],
             ),
-            _field(
+            ProductCatalogPicker(
               controller: line.name,
-              label: tr(context, 'اسم الصنف *', 'Item name *'),
-              validator: (value) => value == null || value.trim().isEmpty
-                  ? tr(context, 'اسم الصنف مطلوب', 'Item name is required')
-                  : null,
+              enabled: !_saving,
+              onManualChanged: () => setState(() {
+                line.productId = null;
+              }),
+              onSelected: (product) => _selectCatalogProduct(line, product),
             ),
+            if (line.productId == null)
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                title: Text(tr(context, 'حفظ الصنف ضمن الأصناف المسجلة',
+                    'Save this item to the product catalog')),
+                value: line.saveToCatalog,
+                onChanged: _saving ? null : (value) =>
+                    setState(() => line.saveToCatalog = value ?? false),
+              ),
+            if (line.productId != null)
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: Text(tr(context, 'تم اختيار صنف مسجل',
+                    'Saved product selected'),
+                    style: Theme.of(context).textTheme.labelSmall),
+              ),
+            _creditCategorySelector(line),
             const SizedBox(height: 8),
             if (widget.isCredit) ...[
               _creditUnitSelector(line),
@@ -484,6 +517,62 @@ class _PurchaseEntryDialogState extends ConsumerState<PurchaseEntryDialog> {
         ),
       ),
     );
+  }
+
+  Widget _creditCategorySelector(_LineDraft line) {
+    if (!widget.isCredit) return const SizedBox.shrink();
+    final categories = ref.watch(purchaseCategoriesProvider);
+    return categories.when(
+      loading: () => const LinearProgressIndicator(),
+      error: (_, __) => const SizedBox.shrink(),
+      data: (rows) {
+        final allowed = rows.where((row) =>
+            row['category_type'] == 'credit' || row['category_type'] == 'both')
+            .toList();
+        final category = allowed.any((row) => row['id'] == line.categoryId)
+            ? line.categoryId : null;
+        return DropdownButtonFormField<int?>(
+          key: ValueKey('credit-category-${line.hashCode}-$category'),
+          initialValue: category,
+          isExpanded: true,
+          decoration: InputDecoration(labelText: tr(context,
+              'التصنيف (اختياري)', 'Category (optional)')),
+          items: [
+            DropdownMenuItem<int?>(value: null,
+                child: Text(tr(context, 'بدون تصنيف', 'No category'))),
+            ...allowed.map((row) => DropdownMenuItem<int?>(
+              value: row['id'] as int,
+              child: Text(row['name'] as String,
+                  overflow: TextOverflow.ellipsis),
+            )),
+          ],
+          onChanged: _saving ? null : (value) =>
+              setState(() => line.categoryId = value),
+        );
+      },
+    );
+  }
+
+  Future<void> _selectCatalogProduct(
+      _LineDraft line, Map<String, Object?> product) async {
+    final candidateUnit = product['default_unit'] as String?;
+    final units = await ref.read(measurementUnitRepositoryProvider)
+        .getUnits(widget.isCredit ? 'credit' : 'daily');
+    if (!mounted || !_lines.contains(line)) return;
+    setState(() {
+      line.productId = product['id'] as int;
+      line.name.text = product['name'] as String;
+      final categoryType = product['category_type'] as String?;
+      line.categoryId = !widget.isCredit || categoryType == 'credit' ||
+              categoryType == 'both'
+          ? product['category_id'] as int?
+          : null;
+      line.saveToCatalog = false;
+      if (candidateUnit != null &&
+          units.any((unit) => unit['name'] == candidateUnit)) {
+        line.unit.text = candidateUnit;
+      }
+    });
   }
 
   Widget _creditUnitSelector(_LineDraft line) {
@@ -635,9 +724,25 @@ class _PurchaseEntryDialogState extends ConsumerState<PurchaseEntryDialog> {
       _error = null;
     });
     try {
+      // Catalog registration is opt-in. Historical invoices retain their
+      // own item description, unit, quantity and price snapshot.
+      final directory = ref.read(businessDirectoryRepositoryProvider);
+      for (final draft in _lines) {
+        if (draft.productId == null && draft.saveToCatalog) {
+          draft.productId = await directory.findOrCreateProductByName(
+            name: draft.name.text,
+            unitName: draft.unit.text,
+            categoryId: draft.categoryId,
+          );
+        }
+      }
+      if (!mounted) return;
+      ref.invalidate(purchaseProductsProvider);
       final lines = _lines
           .map((line) => PurchaseLine(
                 description: line.name.text.trim(),
+                productId: line.productId,
+                categoryId: line.categoryId,
                 quantityMilli: _parseQuantityMilli(line.quantity.text),
                 unitName: line.unit.text.trim(),
                 unitPriceMinor: Money.parseMinor(line.price.text),
@@ -696,6 +801,9 @@ class _LineDraft {
   final price = TextEditingController(text: '0');
   final discount = TextEditingController(text: '0');
   final tax = TextEditingController(text: '0');
+  int? productId;
+  int? categoryId;
+  bool saveToCatalog = false;
 
   void dispose() {
     name.dispose();

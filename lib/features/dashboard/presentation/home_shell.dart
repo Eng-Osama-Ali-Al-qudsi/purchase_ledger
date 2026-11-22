@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/localization/app_strings.dart';
@@ -26,6 +27,41 @@ class _HomeShellState extends ConsumerState<HomeShell> {
     });
   }
 
+  bool _exitDialogOpen = false;
+
+  Future<void> _confirmExit() async {
+    if (_exitDialogOpen || !mounted) return;
+    _exitDialogOpen = true;
+    try {
+      final shouldExit = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: Text(tr(dialogContext,
+              'هل تريد الخروج من التطبيق؟', 'Exit Application?')),
+          content: Text(tr(dialogContext,
+              'هل أنت متأكد من رغبتك في إغلاق تطبيق إدارة المشتريات والحسابات؟',
+              'Are you sure you want to exit Purchase Ledger?')),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: Text(tr(dialogContext, 'إلغاء', 'Cancel')),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: Text(tr(dialogContext, 'خروج', 'Exit')),
+            ),
+          ],
+        ),
+      );
+      if (shouldExit == true && mounted) {
+        // Request platform-level activity removal. Never call dart:io exit().
+        await SystemNavigator.pop();
+      }
+    } finally {
+      _exitDialogOpen = false;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     // An IndexedStack retains the Stateful tab elements across rebuilds.
@@ -44,7 +80,20 @@ class _HomeShellState extends ConsumerState<HomeShell> {
       tr(context, 'الإعدادات', 'Settings'),
     ];
 
-    return Scaffold(
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, result) {
+        if (didPop || !mounted) return;
+        if (_index != 0) {
+          setState(() {
+            _index = 0;
+            _overdueOnly = false;
+          });
+        } else {
+          _confirmExit();
+        }
+      },
+      child: Scaffold(
       appBar: AppBar(
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -96,6 +145,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
             label: tr(context, 'الإعدادات', 'Settings'),
           ),
         ],
+      ),
       ),
     );
   }
